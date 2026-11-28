@@ -1,0 +1,7 @@
+# The guest agent is a static aarch64 musl binary, linked with the lld that
+# ships in the Rust toolchain so no cross C toolchain is needed.
+# scripts/build-guest.sh passes --target; plain `cargo test -p moonpool-proto`
+# runs the protocol tests on the host.
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-self-contained=yes"]
