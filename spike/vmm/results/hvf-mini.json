@@ -1,0 +1,824 @@
+{
+ "host": "mini-m4pro",
+ "vmm": "libkrun 0fe2a58 + park/wake patch (HVF)",
+ "cpus": 4,
+ "memMib": 4096,
+ "cmdline": "console=hvc0 quiet panic=-1 init_on_free=1",
+ "macos": "26.6.2",
+ "cpu": "Apple M4 Pro",
+ "started": "2026-11-28T09:00:05",
+ "boot": {
+  "rows": [
+   {
+    "spawnToHelloMs": 850.1,
+    "agentBootMs": 185.878,
+    "helloAttempts": 553,
+    "trueFirstMs": 6.32,
+    "trueMedianMs": 0.79,
+    "trueMinMs": 0.42,
+    "trueMaxMs": 0.99,
+    "trueGuestWallMedianMs": 0.195,
+    "idle": {
+     "footprintMb": 4338.2,
+     "residentMb": 4341.7
+    },
+    "shutdownMs": 104.2
+   },
+   {
+    "spawnToHelloMs": 370.2,
+    "agentBootMs": 51.439,
+    "helloAttempts": 244,
+    "trueFirstMs": 7.01,
+    "trueMedianMs": 0.78,
+    "trueMinMs": 0.39,
+    "trueMaxMs": 0.86,
+    "trueGuestWallMedianMs": 0.198,
+    "idle": {
+     "footprintMb": 4337.5,
+     "residentMb": 4341.0
+    },
+    "shutdownMs": 106.1
+   },
+   {
+    "spawnToHelloMs": 380.3,
+    "agentBootMs": 48.573,
+    "helloAttempts": 251,
+    "trueFirstMs": 6.96,
+    "trueMedianMs": 0.79,
+    "trueMinMs": 0.39,
+    "trueMaxMs": 0.92,
+    "trueGuestWallMedianMs": 0.199,
+    "idle": {
+     "footprintMb": 4337.6,
+     "residentMb": 4341.1
+    },
+    "shutdownMs": 103.6
+   },
+   {
+    "spawnToHelloMs": 372.4,
+    "agentBootMs": 48.632,
+    "helloAttempts": 246,
+    "trueFirstMs": 6.79,
+    "trueMedianMs": 0.76,
+    "trueMinMs": 0.4,
+    "trueMaxMs": 0.95,
+    "trueGuestWallMedianMs": 0.211,
+    "idle": {
+     "footprintMb": 4337.4,
+     "residentMb": 4340.9
+    },
+    "shutdownMs": 105.3
+   },
+   {
+    "spawnToHelloMs": 363.4,
+    "agentBootMs": 44.417,
+    "helloAttempts": 240,
+    "trueFirstMs": 6.73,
+    "trueMedianMs": 0.77,
+    "trueMinMs": 0.37,
+    "trueMaxMs": 0.92,
+    "trueGuestWallMedianMs": 0.207,
+    "idle": {
+     "footprintMb": 4337.6,
+     "residentMb": 4341.1
+    },
+    "shutdownMs": 109.5
+   }
+  ],
+  "spawnToHelloMs": {
+   "min": 363.4,
+   "median": 372.4,
+   "max": 850.1,
+   "n": 5
+  },
+  "agentBootMs": {
+   "min": 44.42,
+   "median": 48.63,
+   "max": 185.88,
+   "n": 5
+  },
+  "trueMedianMs": {
+   "min": 0.76,
+   "median": 0.78,
+   "max": 0.79,
+   "n": 5
+  },
+  "idleFootprintMb": {
+   "min": 4337.4,
+   "median": 4337.6,
+   "max": 4338.2,
+   "n": 5
+  }
+ },
+ "workload": {
+  "spawnToHelloMs": 379.9,
+  "guest": [
+   "4",
+   "MemTotal:        4030888 kB",
+   "console=hvc0 quiet panic=-1 init_on_free=1",
+   "4",
+   "arch_sys_counter",
+   ""
+  ],
+  "typecheckColdMs": 2301.3,
+  "typecheckWarmMs": {
+   "min": 1922.62,
+   "median": 1940.63,
+   "max": 2006.6,
+   "n": 5
+  },
+  "typecheckWarmAll": [
+   1940.6,
+   1922.6,
+   1944.1,
+   2006.6,
+   1937.6
+  ],
+  "afterTypecheck": {
+   "footprintMb": 4498.4,
+   "residentMb": 4501.6
+  },
+  "ddRead1GDirectMs": {
+   "min": 90.42,
+   "median": 98.51,
+   "max": 223.88,
+   "n": 3
+  },
+  "ddRead1GDirectMBps": 10395,
+  "ddRead1GBufferedColdMs": {
+   "min": 72.54,
+   "median": 72.79,
+   "max": 166.19,
+   "n": 3
+  },
+  "ddRead1GBufferedMBps": 14067,
+  "ddRead256M4kDirectMs": {
+   "min": 1444.86,
+   "median": 1617.13,
+   "max": 1623.7,
+   "n": 3
+  },
+  "ddRead4kDirectIops": 40526,
+  "ddWrite512MFsyncMs": {
+   "min": 378.44,
+   "median": 451.31,
+   "max": 529.76,
+   "n": 3
+  },
+  "ddWrite512MMBps": 1134,
+  "findCount": "135484",
+  "findColdMs": {
+   "min": 131.89,
+   "median": 147.14,
+   "max": 152.85,
+   "n": 3
+  },
+  "findWarmMs": {
+   "min": 53.66,
+   "median": 54.44,
+   "max": 55.17,
+   "n": 3
+  }
+ },
+ "idle": {
+  "rows": [
+   {
+    "label": "init_on_free=1, no balloon",
+    "spawnToHelloMs": 375.9,
+    "agentBootMs": 56.266,
+    "idle3s": {
+     "footprintMb": 4334.3,
+     "residentMb": 4337.8
+    },
+    "typecheckColdMs": 2342.5,
+    "typecheckWarmMs": 1974.4,
+    "afterTypecheck": {
+     "footprintMb": 4496.5,
+     "residentMb": 4499.7
+    },
+    "guestMeminfo": "MemFree: 3713168 kB MemAvailable: 3833572 kB Cached: 139192 kB",
+    "afterTypecheck5s": {
+     "footprintMb": 4497.7,
+     "residentMb": 4500.9
+    },
+    "afterDropCaches5s": {
+     "footprintMb": 4501.6,
+     "residentMb": 4504.8
+    },
+    "typecheckAfterDropMs": 2128.8
+   },
+   {
+    "label": "init_on_free=1, no balloon",
+    "spawnToHelloMs": 365.5,
+    "agentBootMs": 48.169,
+    "idle3s": {
+     "footprintMb": 4334.4,
+     "residentMb": 4337.9
+    },
+    "typecheckColdMs": 2326.8,
+    "typecheckWarmMs": 1960.1,
+    "afterTypecheck": {
+     "footprintMb": 4496.6,
+     "residentMb": 4499.8
+    },
+    "guestMeminfo": "MemFree: 3701980 kB MemAvailable: 3822404 kB Cached: 139192 kB",
+    "afterTypecheck5s": {
+     "footprintMb": 4498.5,
+     "residentMb": 4501.7
+    },
+    "afterDropCaches5s": {
+     "footprintMb": 4505.4,
+     "residentMb": 4508.6
+    },
+    "typecheckAfterDropMs": 2114.2
+   },
+   {
+    "label": "init_on_free=1, no balloon",
+    "spawnToHelloMs": 369.7,
+    "agentBootMs": 48.066,
+    "idle3s": {
+     "footprintMb": 4334.4,
+     "residentMb": 4337.9
+    },
+    "typecheckColdMs": 2381.2,
+    "typecheckWarmMs": 1988.4,
+    "afterTypecheck": {
+     "footprintMb": 4495.8,
+     "residentMb": 4499.0
+    },
+    "guestMeminfo": "MemFree: 3746688 kB MemAvailable: 3867108 kB Cached: 139192 kB",
+    "afterTypecheck5s": {
+     "footprintMb": 4497.6,
+     "residentMb": 4500.7
+    },
+    "afterDropCaches5s": {
+     "footprintMb": 4501.5,
+     "residentMb": 4504.6
+    },
+    "typecheckAfterDropMs": 2133.2
+   },
+   {
+    "label": "no init_on_free, no balloon",
+    "spawnToHelloMs": 78.9,
+    "agentBootMs": 48.64,
+    "idle3s": {
+     "footprintMb": 226.4,
+     "residentMb": 231.9
+    },
+    "typecheckColdMs": 2369.4,
+    "typecheckWarmMs": 1987.4,
+    "afterTypecheck": {
+     "footprintMb": 1023.1,
+     "residentMb": 1028.0
+    },
+    "guestMeminfo": "MemFree: 3740280 kB MemAvailable: 3860684 kB Cached: 139192 kB",
+    "afterTypecheck5s": {
+     "footprintMb": 1024.4,
+     "residentMb": 1029.2
+    },
+    "afterDropCaches5s": {
+     "footprintMb": 1031.6,
+     "residentMb": 1036.4
+    },
+    "typecheckAfterDropMs": 2139.4
+   },
+   {
+    "label": "no init_on_free, no balloon",
+    "spawnToHelloMs": 86.8,
+    "agentBootMs": 56.215,
+    "idle3s": {
+     "footprintMb": 226.9,
+     "residentMb": 232.3
+    },
+    "typecheckColdMs": 2391.4,
+    "typecheckWarmMs": 1967.8,
+    "afterTypecheck": {
+     "footprintMb": 1017.1,
+     "residentMb": 1021.9
+    },
+    "guestMeminfo": "MemFree: 3752664 kB MemAvailable: 3872956 kB Cached: 139192 kB",
+    "afterTypecheck5s": {
+     "footprintMb": 1018.6,
+     "residentMb": 1023.4
+    },
+    "afterDropCaches5s": {
+     "footprintMb": 1026.7,
+     "residentMb": 1031.4
+    },
+    "typecheckAfterDropMs": 2142.6
+   },
+   {
+    "label": "no init_on_free, no balloon",
+    "spawnToHelloMs": 78.8,
+    "agentBootMs": 48.545,
+    "idle3s": {
+     "footprintMb": 226.7,
+     "residentMb": 232.2
+    },
+    "typecheckColdMs": 2401.1,
+    "typecheckWarmMs": 1961.1,
+    "afterTypecheck": {
+     "footprintMb": 1021.0,
+     "residentMb": 1025.8
+    },
+    "guestMeminfo": "MemFree: 3695532 kB MemAvailable: 3815944 kB Cached: 139192 kB",
+    "afterTypecheck5s": {
+     "footprintMb": 1023.4,
+     "residentMb": 1028.2
+    },
+    "afterDropCaches5s": {
+     "footprintMb": 1028.5,
+     "residentMb": 1033.3
+    },
+    "typecheckAfterDropMs": 2177.8
+   },
+   {
+    "label": "init_on_free=1, balloon default",
+    "spawnToHelloMs": 386.0,
+    "agentBootMs": 69.493,
+    "idle3s": {
+     "footprintMb": 4334.7,
+     "residentMb": 4338.2
+    },
+    "typecheckColdMs": 2356.5,
+    "typecheckWarmMs": 1952.7,
+    "afterTypecheck": {
+     "footprintMb": 4496.4,
+     "residentMb": 4499.6
+    },
+    "guestMeminfo": "MemFree: 3709240 kB MemAvailable: 3829632 kB Cached: 139192 kB",
+    "afterTypecheck5s": {
+     "footprintMb": 4497.6,
+     "residentMb": 4500.8
+    },
+    "afterDropCaches5s": {
+     "footprintMb": 4503.4,
+     "residentMb": 4506.6
+    },
+    "typecheckAfterDropMs": 2147.9
+   },
+   {
+    "label": "init_on_free=1, balloon default",
+    "spawnToHelloMs": 373.0,
+    "agentBootMs": 48.708,
+    "idle3s": {
+     "footprintMb": 4334.4,
+     "residentMb": 4337.9
+    },
+    "typecheckColdMs": 2370.1,
+    "typecheckWarmMs": 1964.9,
+    "afterTypecheck": {
+     "footprintMb": 4496.0,
+     "residentMb": 4499.3
+    },
+    "guestMeminfo": "MemFree: 3702192 kB MemAvailable: 3822600 kB Cached: 139192 kB",
+    "afterTypecheck5s": {
+     "footprintMb": 4498.1,
+     "residentMb": 4501.3
+    },
+    "afterDropCaches5s": {
+     "footprintMb": 4502.0,
+     "residentMb": 4505.2
+    },
+    "typecheckAfterDropMs": 2191.7
+   },
+   {
+    "label": "init_on_free=1, balloon default",
+    "spawnToHelloMs": 374.2,
+    "agentBootMs": 54.526,
+    "idle3s": {
+     "footprintMb": 4334.4,
+     "residentMb": 4337.9
+    },
+    "typecheckColdMs": 2366.3,
+    "typecheckWarmMs": 1983.3,
+    "afterTypecheck": {
+     "footprintMb": 4496.6,
+     "residentMb": 4499.8
+    },
+    "guestMeminfo": "MemFree: 3692596 kB MemAvailable: 3813004 kB Cached: 139192 kB",
+    "afterTypecheck5s": {
+     "footprintMb": 4497.8,
+     "residentMb": 4501.0
+    },
+    "afterDropCaches5s": {
+     "footprintMb": 4501.7,
+     "residentMb": 4504.9
+    },
+    "typecheckAfterDropMs": 2154.9
+   },
+   {
+    "label": "init_on_free=1, balloon replace",
+    "spawnToHelloMs": 370.8,
+    "agentBootMs": 49.306,
+    "idle3s": {
+     "footprintMb": 4334.4,
+     "residentMb": 4337.9
+    },
+    "typecheckColdMs": 2344.1,
+    "typecheckWarmMs": 1997.7,
+    "afterTypecheck": {
+     "footprintMb": 4497.0,
+     "residentMb": 4500.2
+    },
+    "guestMeminfo": "MemFree: 3698056 kB MemAvailable: 3818456 kB Cached: 139192 kB",
+    "afterTypecheck5s": {
+     "footprintMb": 4498.5,
+     "residentMb": 4501.6
+    },
+    "afterDropCaches5s": {
+     "footprintMb": 4505.5,
+     "residentMb": 4508.7
+    },
+    "typecheckAfterDropMs": 2174.2
+   },
+   {
+    "label": "init_on_free=1, balloon replace",
+    "spawnToHelloMs": 370.0,
+    "agentBootMs": 49.224,
+    "idle3s": {
+     "footprintMb": 4334.4,
+     "residentMb": 4337.9
+    },
+    "typecheckColdMs": 2371.0,
+    "typecheckWarmMs": 2001.7,
+    "afterTypecheck": {
+     "footprintMb": 4496.2,
+     "residentMb": 4499.4
+    },
+    "guestMeminfo": "MemFree: 3700400 kB MemAvailable: 3820836 kB Cached: 139192 kB",
+    "afterTypecheck5s": {
+     "footprintMb": 4497.5,
+     "residentMb": 4500.7
+    },
+    "afterDropCaches5s": {
+     "footprintMb": 4504.4,
+     "residentMb": 4507.5
+    },
+    "typecheckAfterDropMs": 2167.9
+   },
+   {
+    "label": "init_on_free=1, balloon replace",
+    "spawnToHelloMs": 366.9,
+    "agentBootMs": 45.703,
+    "idle3s": {
+     "footprintMb": 4334.4,
+     "residentMb": 4337.9
+    },
+    "typecheckColdMs": 2355.5,
+    "typecheckWarmMs": 1985.5,
+    "afterTypecheck": {
+     "footprintMb": 4496.2,
+     "residentMb": 4499.4
+    },
+    "guestMeminfo": "MemFree: 3704620 kB MemAvailable: 3825028 kB Cached: 139192 kB",
+    "afterTypecheck5s": {
+     "footprintMb": 4497.6,
+     "residentMb": 4500.8
+    },
+    "afterDropCaches5s": {
+     "footprintMb": 4504.6,
+     "residentMb": 4507.7
+    },
+    "typecheckAfterDropMs": 2168.4
+   },
+   {
+    "label": "no init_on_free, balloon replace",
+    "spawnToHelloMs": 77.2,
+    "agentBootMs": 42.843,
+    "idle3s": {
+     "footprintMb": 226.9,
+     "residentMb": 232.4
+    },
+    "typecheckColdMs": 2388.3,
+    "typecheckWarmMs": 1990.7,
+    "afterTypecheck": {
+     "footprintMb": 1010.0,
+     "residentMb": 1014.7
+    },
+    "guestMeminfo": "MemFree: 3739592 kB MemAvailable: 3860008 kB Cached: 139192 kB",
+    "afterTypecheck5s": {
+     "footprintMb": 974.1,
+     "residentMb": 978.8
+    },
+    "afterDropCaches5s": {
+     "footprintMb": 807.4,
+     "residentMb": 812.0
+    },
+    "typecheckAfterDropMs": 2200.2
+   },
+   {
+    "label": "no init_on_free, balloon replace",
+    "spawnToHelloMs": 84.0,
+    "agentBootMs": 53.594,
+    "idle3s": {
+     "footprintMb": 226.8,
+     "residentMb": 232.3
+    },
+    "typecheckColdMs": 2383.2,
+    "typecheckWarmMs": 2009.9,
+    "afterTypecheck": {
+     "footprintMb": 1005.2,
+     "residentMb": 1009.9
+    },
+    "guestMeminfo": "MemFree: 3752568 kB MemAvailable: 3872992 kB Cached: 139192 kB",
+    "afterTypecheck5s": {
+     "footprintMb": 964.8,
+     "residentMb": 969.5
+    },
+    "afterDropCaches5s": {
+     "footprintMb": 676.4,
+     "residentMb": 681.1
+    },
+    "typecheckAfterDropMs": 2188.9
+   },
+   {
+    "label": "no init_on_free, balloon replace",
+    "spawnToHelloMs": 86.1,
+    "agentBootMs": 48.04,
+    "idle3s": {
+     "footprintMb": 227.1,
+     "residentMb": 232.6
+    },
+    "typecheckColdMs": 2417.0,
+    "typecheckWarmMs": 1990.1,
+    "afterTypecheck": {
+     "footprintMb": 1005.2,
+     "residentMb": 1009.9
+    },
+    "guestMeminfo": "MemFree: 3698888 kB MemAvailable: 3819288 kB Cached: 139192 kB",
+    "afterTypecheck5s": {
+     "footprintMb": 1006.8,
+     "residentMb": 1011.4
+    },
+    "afterDropCaches5s": {
+     "footprintMb": 828.0,
+     "residentMb": 832.6
+    },
+    "typecheckAfterDropMs": 2226.4
+   }
+  ]
+ },
+ "park": {
+  "rows": [
+   {
+    "label": "park",
+    "typecheckColdMs": 2368.1,
+    "typecheckWarmMs": 1975.2,
+    "before": {
+     "footprintMb": 4496.0,
+     "residentMb": 4499.2
+    },
+    "parkHostMs": 519.1,
+    "park": {
+     "pauseMs": 0.072,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 293568512,
+     "absentPages": 0,
+     "zeroPages": 244226,
+     "mincoreMs": 60.3,
+     "writeMs": 369.531,
+     "fsyncMs": 149.273,
+     "parkMs": 518.905
+    },
+    "afterPark": {
+     "footprintMb": 8611.6,
+     "residentMb": 8613.0
+    },
+    "stateOnDiskMb": 412.5,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 6.8,
+    "wakeHostMs": 38.63,
+    "firstTrueMs": 7.39,
+    "wakeToFirstTrueMs": 46.16,
+    "wake": {
+     "openMs": 0.047,
+     "hvUnmapMs": 15.533,
+     "mmapMs": 22.763,
+     "hvMapMs": 0.01,
+     "resumeMs": 0.074,
+     "wakeMs": 38.439
+    },
+    "afterWake": {
+     "footprintMb": 23.2,
+     "residentMb": 29.2
+    },
+    "afterFirstTrue": {
+     "footprintMb": 34.1,
+     "residentMb": 47.3
+    },
+    "typecheckFirstAfterWakeMs": 2383.8,
+    "afterFirstTypecheck": {
+     "footprintMb": 558.8,
+     "residentMb": 636.4
+    },
+    "typecheckSecondAfterWakeMs": 2018.6,
+    "typecheckThirdAfterWakeMs": 2009.8,
+    "afterThirdTypecheck": {
+     "footprintMb": 590.3,
+     "residentMb": 666.9
+    },
+    "penaltyMs": 408.6,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "park2HostMs": 882.5,
+    "park2": {
+     "pauseMs": 0.03,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 499384320,
+     "absentPages": 0,
+     "zeroPages": 231664,
+     "mincoreMs": 73.652,
+     "writeMs": 697.048,
+     "fsyncMs": 185.21,
+     "parkMs": 882.312
+    },
+    "state2OnDiskMb": 559.2,
+    "wake2HostMs": 18.19,
+    "firstTrue2Ms": 4.15,
+    "typecheckFirstAfterWake2Ms": 2202.2,
+    "afterWake2Typecheck": {
+     "footprintMb": 615.8,
+     "residentMb": 700.6
+    },
+    "shutdownMs": 168.5
+   },
+   {
+    "label": "park",
+    "typecheckColdMs": 2431.7,
+    "typecheckWarmMs": 2013.4,
+    "before": {
+     "footprintMb": 4496.6,
+     "residentMb": 4499.8
+    },
+    "parkHostMs": 558.8,
+    "park": {
+     "pauseMs": 0.055,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 289439744,
+     "absentPages": 0,
+     "zeroPages": 244478,
+     "mincoreMs": 62.899,
+     "writeMs": 356.375,
+     "fsyncMs": 202.129,
+     "parkMs": 558.603
+    },
+    "afterPark": {
+     "footprintMb": 8611.5,
+     "residentMb": 8613.0
+    },
+    "stateOnDiskMb": 421.0,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 6.7,
+    "wakeHostMs": 37.28,
+    "firstTrueMs": 8.91,
+    "wakeToFirstTrueMs": 46.33,
+    "wake": {
+     "openMs": 0.047,
+     "hvUnmapMs": 14.763,
+     "mmapMs": 22.178,
+     "hvMapMs": 0.009,
+     "resumeMs": 0.078,
+     "wakeMs": 37.087
+    },
+    "afterWake": {
+     "footprintMb": 23.1,
+     "residentMb": 29.1
+    },
+    "afterFirstTrue": {
+     "footprintMb": 36.2,
+     "residentMb": 49.3
+    },
+    "typecheckFirstAfterWakeMs": 2350.9,
+    "afterFirstTypecheck": {
+     "footprintMb": 552.2,
+     "residentMb": 631.0
+    },
+    "typecheckSecondAfterWakeMs": 2029.4,
+    "typecheckThirdAfterWakeMs": 2055.2,
+    "afterThirdTypecheck": {
+     "footprintMb": 601.4,
+     "residentMb": 679.5
+    },
+    "penaltyMs": 337.5,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "park2HostMs": 872.1,
+    "park2": {
+     "pauseMs": 0.029,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 463241216,
+     "absentPages": 0,
+     "zeroPages": 233870,
+     "mincoreMs": 82.538,
+     "writeMs": 704.173,
+     "fsyncMs": 167.613,
+     "parkMs": 871.845
+    },
+    "state2OnDiskMb": 540.4,
+    "wake2HostMs": 17.41,
+    "firstTrue2Ms": 4.9,
+    "typecheckFirstAfterWake2Ms": 2213.0,
+    "afterWake2Typecheck": {
+     "footprintMb": 557.7,
+     "residentMb": 653.2
+    },
+    "shutdownMs": 113.5
+   },
+   {
+    "label": "park",
+    "typecheckColdMs": 2389.7,
+    "typecheckWarmMs": 1999.6,
+    "before": {
+     "footprintMb": 4496.1,
+     "residentMb": 4499.3
+    },
+    "parkHostMs": 561.2,
+    "park": {
+     "pauseMs": 0.062,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 292913152,
+     "absentPages": 0,
+     "zeroPages": 244266,
+     "mincoreMs": 62.759,
+     "writeMs": 400.534,
+     "fsyncMs": 160.385,
+     "parkMs": 561.001
+    },
+    "afterPark": {
+     "footprintMb": 8611.5,
+     "residentMb": 8613.0
+    },
+    "stateOnDiskMb": 518.2,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 6.8,
+    "wakeHostMs": 36.88,
+    "firstTrueMs": 13.46,
+    "wakeToFirstTrueMs": 50.37,
+    "wake": {
+     "openMs": 0.041,
+     "hvUnmapMs": 14.418,
+     "mmapMs": 22.031,
+     "hvMapMs": 0.01,
+     "resumeMs": 0.043,
+     "wakeMs": 36.553
+    },
+    "afterWake": {
+     "footprintMb": 23.1,
+     "residentMb": 29.1
+    },
+    "afterFirstTrue": {
+     "footprintMb": 39.4,
+     "residentMb": 52.7
+    },
+    "typecheckFirstAfterWakeMs": 2571.9,
+    "afterFirstTypecheck": {
+     "footprintMb": 552.7,
+     "residentMb": 629.3
+    },
+    "typecheckSecondAfterWakeMs": 2025.0,
+    "typecheckThirdAfterWakeMs": 2072.0,
+    "afterThirdTypecheck": {
+     "footprintMb": 594.7,
+     "residentMb": 670.5
+    },
+    "penaltyMs": 572.3,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "park2HostMs": 799.4,
+    "park2": {
+     "pauseMs": 0.02,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 484671488,
+     "absentPages": 0,
+     "zeroPages": 232562,
+     "mincoreMs": 78.247,
+     "writeMs": 625.375,
+     "fsyncMs": 173.791,
+     "parkMs": 799.219
+    },
+    "state2OnDiskMb": 557.8,
+    "wake2HostMs": 17.63,
+    "firstTrue2Ms": 3.8,
+    "typecheckFirstAfterWake2Ms": 2255.5,
+    "afterWake2Typecheck": {
+     "footprintMb": 609.0,
+     "residentMb": 699.8
+    },
+    "shutdownMs": 110.7
+   }
+  ]
+ }
+}

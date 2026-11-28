@@ -1,0 +1,20 @@
+# mpkrun: boots Moonpool's kernel + agent initramfs + root disk on libkrun (HVF) and exposes a
+# small control socket. Built next to a libkrun checkout: see ../build.sh.
+[package]
+name = "mpkrun"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+krun = { package = "libkrun", path = "../libkrun/src/libkrun", features = ["blk"] }
+libc = "0.2"
+
+[features]
+# park/wake need the patched libkrun
+parkwake = []
+
+[profile.release]
+lto = true
+
+[workspace]

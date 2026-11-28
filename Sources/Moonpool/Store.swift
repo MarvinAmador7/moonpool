@@ -206,7 +206,7 @@ final class Store: Sendable {
     let agent = meta.agent ?? .moonpool
     return KernelBundle(
       version: chosen, image: directory.appendingPathComponent("Image"), initramfs: initramfs,
-      cmdline: meta.cmdline ?? "console=hvc0 quiet panic=-1 init_on_free=1", agent: agent,
+      cmdline: meta.cmdline ?? "console=hvc0 quiet panic=-1", agent: agent,
       port: meta.port ?? (agent == .moonpool ? GuestWire.controlPort : 5000))
   }
 

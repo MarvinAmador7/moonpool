@@ -1,0 +1,3 @@
+mpkrun: built in 3.8 ms, running
+moonpool-agent: listening, 59.46 ms after kernel start
+[   15.511809] vmw_vsock_virtio_transport virtio2: tx:id 0 is not a head!

@@ -1,0 +1,260 @@
+{
+ "host": "local-m1pro-loaded",
+ "vmm": "libkrun 0fe2a58 + park/wake patch (HVF)",
+ "cpus": 4,
+ "memMib": 2048,
+ "cmdline": "console=hvc0 quiet panic=-1 init_on_free=1",
+ "macos": "27.0.1",
+ "cpu": "Apple M1 Pro",
+ "started": "2026-11-28T08:58:10",
+ "boot": {
+  "rows": [
+   {
+    "spawnToHelloMs": 896.5,
+    "agentBootMs": 131.71,
+    "helloAttempts": 561,
+    "trueFirstMs": 19.29,
+    "trueMedianMs": 1.73,
+    "trueMinMs": 0.84,
+    "trueMaxMs": 13.21,
+    "trueGuestWallMedianMs": 0.689,
+    "idle": {
+     "footprintMb": 2189.3,
+     "residentMb": 1046.7
+    },
+    "shutdownMs": 83.3
+   }
+  ],
+  "spawnToHelloMs": {
+   "min": 896.5,
+   "median": 896.5,
+   "max": 896.5,
+   "n": 1
+  },
+  "agentBootMs": {
+   "min": 131.71,
+   "median": 131.71,
+   "max": 131.71,
+   "n": 1
+  },
+  "trueMedianMs": {
+   "min": 1.73,
+   "median": 1.73,
+   "max": 1.73,
+   "n": 1
+  },
+  "idleFootprintMb": {
+   "min": 2189.3,
+   "median": 2189.3,
+   "max": 2189.3,
+   "n": 1
+  }
+ },
+ "park": {
+  "rows": [
+   {
+    "label": "park",
+    "typecheckColdMs": 7134.9,
+    "typecheckWarmMs": 6261.9,
+    "before": {
+     "footprintMb": 2346.6,
+     "residentMb": 775.5
+    },
+    "parkHostMs": 858.8,
+    "park": {
+     "pauseMs": 2.584,
+     "regions": 1,
+     "ramBytes": 2147483648,
+     "writtenBytes": 249741312,
+     "absentPages": 0,
+     "zeroPages": 115829,
+     "mincoreMs": 48.815,
+     "writeMs": 594.235,
+     "fsyncMs": 260.958,
+     "parkMs": 857.796
+    },
+    "afterPark": {
+     "footprintMb": 4314.7,
+     "residentMb": 2268.2
+    },
+    "stateOnDiskMb": 398.0,
+    "stateSizeMb": 2147.5,
+    "stateInCachePct": 11.6,
+    "wakeHostMs": 67.49,
+    "firstTrueMs": 39.55,
+    "wakeToFirstTrueMs": 107.34,
+    "wake": {
+     "openMs": 0.209,
+     "hvUnmapMs": 13.373,
+     "mmapMs": 45.497,
+     "hvMapMs": 0.011,
+     "resumeMs": 5.941,
+     "wakeMs": 65.045
+    },
+    "afterWake": {
+     "footprintMb": 24.8,
+     "residentMb": 16.4
+    },
+    "afterFirstTrue": {
+     "footprintMb": 33.0,
+     "residentMb": 30.0
+    },
+    "typecheckFirstAfterWakeMs": 7578.2,
+    "afterFirstTypecheck": {
+     "footprintMb": 536.8,
+     "residentMb": 588.9
+    },
+    "typecheckSecondAfterWakeMs": 7173.9,
+    "typecheckThirdAfterWakeMs": 6873.8,
+    "afterThirdTypecheck": {
+     "footprintMb": 577.4,
+     "residentMb": 621.1
+    },
+    "penaltyMs": 1316.3,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "park2HostMs": 1459.6,
+    "park2": {
+     "pauseMs": 1.442,
+     "regions": 1,
+     "ramBytes": 2147483648,
+     "writtenBytes": 459866112,
+     "absentPages": 0,
+     "zeroPages": 103004,
+     "mincoreMs": 60.824,
+     "writeMs": 1142.682,
+     "fsyncMs": 312.298,
+     "parkMs": 1456.456
+    },
+    "state2OnDiskMb": 538.8,
+    "wake2HostMs": 43.42,
+    "firstTrue2Ms": 5.59,
+    "typecheckFirstAfterWake2Ms": 8064.5,
+    "afterWake2Typecheck": {
+     "footprintMb": 591.4,
+     "residentMb": 634.7
+    },
+    "shutdownMs": 204.6
+   }
+  ],
+  "summary": {
+   "typecheckWarmMs": {
+    "min": 6261.9,
+    "median": 6261.9,
+    "max": 6261.9,
+    "n": 1
+   },
+   "parkMs": {
+    "min": 857.8,
+    "median": 857.8,
+    "max": 857.8,
+    "n": 1
+   },
+   "parkWriteMs": {
+    "min": 594.24,
+    "median": 594.24,
+    "max": 594.24,
+    "n": 1
+   },
+   "parkFsyncMs": {
+    "min": 260.96,
+    "median": 260.96,
+    "max": 260.96,
+    "n": 1
+   },
+   "stateOnDiskMb": {
+    "min": 398.0,
+    "median": 398.0,
+    "max": 398.0,
+    "n": 1
+   },
+   "stateInCachePct": {
+    "min": 11.6,
+    "median": 11.6,
+    "max": 11.6,
+    "n": 1
+   },
+   "wakeMs": {
+    "min": 65.05,
+    "median": 65.05,
+    "max": 65.05,
+    "n": 1
+   },
+   "firstTrueMs": {
+    "min": 39.55,
+    "median": 39.55,
+    "max": 39.55,
+    "n": 1
+   },
+   "wakeToFirstTrueMs": {
+    "min": 107.34,
+    "median": 107.34,
+    "max": 107.34,
+    "n": 1
+   },
+   "typecheckFirstAfterWakeMs": {
+    "min": 7578.2,
+    "median": 7578.2,
+    "max": 7578.2,
+    "n": 1
+   },
+   "typecheckSecondAfterWakeMs": {
+    "min": 7173.9,
+    "median": 7173.9,
+    "max": 7173.9,
+    "n": 1
+   },
+   "penaltyMs": {
+    "min": 1316.3,
+    "median": 1316.3,
+    "max": 1316.3,
+    "n": 1
+   },
+   "footprintBeforeMb": {
+    "min": 2346.6,
+    "median": 2346.6,
+    "max": 2346.6,
+    "n": 1
+   },
+   "footprintAfterWakeMb": {
+    "min": 24.8,
+    "median": 24.8,
+    "max": 24.8,
+    "n": 1
+   },
+   "residentAfterWakeMb": {
+    "min": 16.4,
+    "median": 16.4,
+    "max": 16.4,
+    "n": 1
+   },
+   "footprintAfterFirstTypecheckMb": {
+    "min": 536.8,
+    "median": 536.8,
+    "max": 536.8,
+    "n": 1
+   },
+   "residentAfterFirstTypecheckMb": {
+    "min": 588.9,
+    "median": 588.9,
+    "max": 588.9,
+    "n": 1
+   },
+   "park2Ms": {
+    "min": 1456.46,
+    "median": 1456.46,
+    "max": 1456.46,
+    "n": 1
+   },
+   "typecheckFirstAfterWake2Ms": {
+    "min": 8064.5,
+    "median": 8064.5,
+    "max": 8064.5,
+    "n": 1
+   }
+  }
+ },
+ "finished": "2026-11-28T08:59:11"
+}

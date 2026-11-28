@@ -1,0 +1,420 @@
+diff --git a/src/libkrun/src/api/vmm_builder.rs b/src/libkrun/src/api/vmm_builder.rs
+index 716aa2e..442df2c 100644
+--- a/src/libkrun/src/api/vmm_builder.rs
++++ b/src/libkrun/src/api/vmm_builder.rs
+@@ -324,6 +324,43 @@ impl VmmHandle {
+     }
+ }
+ 
++/// Spike (Moonpool): memory park and lazy wake. Not part of the C API.
++#[cfg(target_os = "macos")]
++impl VmmHandle {
++    /// Pause the VM and write its RAM to `path`. Blocks until done; returns JSON timings.
++    pub fn park(&self, path: &str, sparse: bool, nocache: bool) -> Result<String, VmmError> {
++        let (reply, rx) = std::sync::mpsc::channel();
++        self.vm_ctl_tx
++            .send(VmCtl::Park {
++                path: path.to_string(),
++                sparse,
++                nocache,
++                reply,
++            })
++            .map_err(|e| VmmError::Internal(format!("park: {e}")))?;
++        rx.recv()
++            .map_err(|e| VmmError::Internal(format!("park: {e}")))?
++            .map_err(VmmError::Internal)
++    }
++
++    /// Map `path` lazily over the RAM of a parked VM and resume it. Returns JSON timings.
++    /// `anon_holes` maps only the file's data extents and gives the holes anonymous memory.
++    pub fn wake(&self, path: &str, shared: bool, anon_holes: bool) -> Result<String, VmmError> {
++        let (reply, rx) = std::sync::mpsc::channel();
++        self.vm_ctl_tx
++            .send(VmCtl::Wake {
++                path: path.to_string(),
++                shared,
++                anon_holes,
++                reply,
++            })
++            .map_err(|e| VmmError::Internal(format!("wake: {e}")))?;
++        rx.recv()
++            .map_err(|e| VmmError::Internal(format!("wake: {e}")))?
++            .map_err(VmmError::Internal)
++    }
++}
++
+ #[cfg_attr(feature = "ffi", ffier::export(covariant('a)))]
+ impl<'a> Vmm<'a> {
+     /// Obtain a thread-safe handle to the inner VMM.
+diff --git a/src/libkrun/src/vmm/macos/vstate.rs b/src/libkrun/src/vmm/macos/vstate.rs
+index d5d9a64..81a958d 100644
+--- a/src/libkrun/src/vmm/macos/vstate.rs
++++ b/src/libkrun/src/vmm/macos/vstate.rs
+@@ -158,6 +158,12 @@ pub fn map_guest_ram_in_blocks(guest_mem: &GuestMemoryMmap, ram: Range<u64>) ->
+ /// A wrapper around creating and using a VM.
+ pub struct Vm {
+     hvf_vm: HvfVm,
++    /// Spike (Moonpool): set once `wake_memory` has put a file mapping under guest RAM. A page
++    /// that mincore() reports absent is then file content, not a page nobody touched.
++    ram_file_backed: std::sync::atomic::AtomicBool,
++    /// Spike (Moonpool): the file that is mapped under guest RAM now, if any. Parking into it
++    /// would truncate the pages the guest has not touched since the wake.
++    ram_file: std::sync::Mutex<Option<std::path::PathBuf>>,
+ }
+ 
+ impl Vm {
+@@ -165,7 +171,11 @@ impl Vm {
+     pub fn new(arch_mem_info: &mut ArchMemoryInfo, nested_enabled: bool) -> Result<Self> {
+         let hvf_vm = HvfVm::new(arch_mem_info, nested_enabled).map_err(Error::VmSetup)?;
+ 
+-        Ok(Vm { hvf_vm })
++        Ok(Vm {
++            hvf_vm,
++            ram_file_backed: std::sync::atomic::AtomicBool::new(false),
++            ram_file: std::sync::Mutex::new(None),
++        })
+     }
+ 
+     /// Initializes the guest memory.
+@@ -277,6 +287,230 @@ impl Vm {
+     }
+ }
+ 
++/// Spike (Moonpool): park guest RAM into a file and wake it as a lazy file mapping.
++/// The vCPUs must be paused by the caller. Device and vCPU state stay in this process.
++impl Vm {
++    /// Writes every region of guest memory to `path`, region after region, at the offset the
++    /// regions have when laid end to end.
++    ///
++    /// `sparse` leaves holes for pages that were never touched (asked from the kernel with
++    /// mincore(), so they are not faulted in by the scan) and for pages that are all zeroes.
++    /// `nocache` writes with F_NOCACHE, so the file is not left in the host page cache.
++    /// Returns JSON fields with the timings and counts.
++    pub fn park_memory(
++        &self,
++        guest_mem: &GuestMemoryMmap,
++        path: &str,
++        sparse: bool,
++        nocache: bool,
++    ) -> io::Result<String> {
++        use std::os::fd::AsRawFd;
++        use std::os::unix::fs::FileExt;
++        use std::time::Instant;
++
++        const PAGE: usize = 16384;
++        const CHUNK: usize = 64 << 20;
++        const MINCORE_INCORE: u8 = 0x1;
++        const MINCORE_PAGED_OUT: u8 = 0x20;
++        static ZERO: [u8; PAGE] = [0; PAGE];
++
++        let total: u64 = guest_mem.iter().map(|r| r.len()).sum();
++        let file_backed = self.ram_file_backed.load(std::sync::atomic::Ordering::Relaxed);
++        if let Some(mapped) = self.ram_file.lock().unwrap().as_ref()
++            && std::fs::canonicalize(path).is_ok_and(|p| &p == mapped)
++        {
++            return Err(io::Error::other(
++                "this file is mapped under guest RAM now; park into another one",
++            ));
++        }
++        let t0 = Instant::now();
++        let file = std::fs::File::options()
++            .write(true)
++            .create(true)
++            .truncate(true)
++            .open(path)?;
++        file.set_len(total)?;
++        if nocache {
++            // SAFETY: fcntl on a descriptor we own.
++            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_NOCACHE, 1) };
++        }
++        let (mut written, mut absent, mut zero, mut scan_ms) = (0u64, 0u64, 0u64, 0f64);
++        let mut file_off = 0u64;
++        for region in guest_mem.iter() {
++            let len = region.len() as usize;
++            let host = guest_mem.get_host_address(region.start_addr()).unwrap();
++            // SAFETY: the region is mapped for its whole length and the vCPUs are paused.
++            let mem = unsafe { std::slice::from_raw_parts(host, len) };
++            if !sparse {
++                let mut off = 0;
++                while off < len {
++                    let n = CHUNK.min(len - off);
++                    file.write_all_at(&mem[off..off + n], file_off + off as u64)?;
++                    off += n;
++                }
++                written += len as u64;
++            } else {
++                let pages = len / PAGE;
++                let mut vec = vec![0u8; pages];
++                let ts = Instant::now();
++                // SAFETY: vec has one byte for each page of the range.
++                let rc = unsafe { libc::mincore(host.cast(), len, vec.as_mut_ptr().cast()) };
++                if rc != 0 {
++                    return Err(io::Error::last_os_error());
++                }
++                scan_ms += ts.elapsed().as_secs_f64() * 1000.0;
++                let mut run_start: Option<usize> = None;
++                let flush = |start: usize, end: usize| -> io::Result<()> {
++                    let mut off = start * PAGE;
++                    let end = end * PAGE;
++                    while off < end {
++                        let n = CHUNK.min(end - off);
++                        file.write_all_at(&mem[off..off + n], file_off + off as u64)?;
++                        off += n;
++                    }
++                    Ok(())
++                };
++                for i in 0..pages {
++                    let keep = if !file_backed && vec[i] & (MINCORE_INCORE | MINCORE_PAGED_OUT) == 0
++                    {
++                        absent += 1;
++                        false
++                    } else if mem[i * PAGE..(i + 1) * PAGE] == ZERO {
++                        zero += 1;
++                        false
++                    } else {
++                        written += PAGE as u64;
++                        true
++                    };
++                    match (keep, run_start) {
++                        (true, None) => run_start = Some(i),
++                        (false, Some(st)) => {
++                            flush(st, i)?;
++                            run_start = None;
++                        }
++                        _ => {}
++                    }
++                }
++                if let Some(st) = run_start {
++                    flush(st, pages)?;
++                }
++            }
++            file_off += len as u64;
++        }
++        let write_ms = t0.elapsed().as_secs_f64() * 1000.0;
++        let t1 = Instant::now();
++        file.sync_all()?;
++        let fsync_ms = t1.elapsed().as_secs_f64() * 1000.0;
++        Ok(format!(
++            "\"regions\":{},\"ramBytes\":{total},\"writtenBytes\":{written},\"absentPages\":{absent},\"zeroPages\":{zero},\"mincoreMs\":{scan_ms:.3},\"writeMs\":{write_ms:.3},\"fsyncMs\":{fsync_ms:.3}",
++            guest_mem.iter().count()
++        ))
++    }
++
++    /// Replaces the host mapping of every region of guest memory with a mapping of `path`
++    /// (written by `park_memory`), MAP_PRIVATE unless `shared`, and maps it into the guest
++    /// again. Nothing is read: pages come in from the file as the guest touches them.
++    ///
++    /// With `anon_holes`, only the extents of the file that hold data (SEEK_DATA / SEEK_HOLE)
++    /// are mapped from it. The holes, which are the zero pages `park_memory` left out, get
++    /// fresh anonymous memory, so the guest's first write to one of them is a plain zero-fill
++    /// fault and not a read of a hole followed by a copy.
++    pub fn wake_memory(
++        &self,
++        guest_mem: &GuestMemoryMmap,
++        path: &str,
++        shared: bool,
++        anon_holes: bool,
++    ) -> io::Result<String> {
++        use std::os::fd::AsRawFd;
++        use std::time::Instant;
++
++        let t0 = Instant::now();
++        let file = std::fs::File::options().read(true).write(true).open(path)?;
++        let open_ms = t0.elapsed().as_secs_f64() * 1000.0;
++        let (mut unmap_ms, mut mmap_ms, mut map_ms) = (0f64, 0f64, 0f64);
++        let (mut extents, mut data_bytes) = (0u64, 0u64);
++        let mut file_off = 0u64;
++        for region in guest_mem.iter() {
++            let len = region.len();
++            let gpa = region.start_addr().raw_value();
++            let host = guest_mem.get_host_address(region.start_addr()).unwrap();
++            let t = Instant::now();
++            self.hvf_vm
++                .unmap_memory(gpa, len)
++                .map_err(|e| io::Error::other(format!("hv_vm_unmap: {e:?}")))?;
++            unmap_ms += t.elapsed().as_secs_f64() * 1000.0;
++            let t = Instant::now();
++            let flags = libc::MAP_FIXED | if shared { libc::MAP_SHARED } else { libc::MAP_PRIVATE };
++            if anon_holes {
++                const PAGE: u64 = 16384;
++                // SAFETY: one region of guest memory, whose contents are in the file.
++                unsafe { map_fresh_blocks(host, gpa, len)? };
++                let fd = file.as_raw_fd();
++                let end = file_off + len;
++                let mut pos = file_off;
++                while pos < end {
++                    // SAFETY: lseek on a descriptor we own.
++                    let data = unsafe { libc::lseek(fd, pos as libc::off_t, libc::SEEK_DATA) };
++                    if data < 0 || data as u64 >= end {
++                        break; // ENXIO: no data after pos
++                    }
++                    // SAFETY: as above.
++                    let hole = unsafe { libc::lseek(fd, data, libc::SEEK_HOLE) };
++                    let start = (data as u64) / PAGE * PAGE;
++                    let stop = if hole < 0 { end } else { (hole as u64).div_ceil(PAGE) * PAGE }.min(end);
++                    // SAFETY: the extent is within the region.
++                    let ret = unsafe {
++                        libc::mmap(
++                            host.add((start - file_off) as usize).cast(),
++                            (stop - start) as usize,
++                            libc::PROT_READ | libc::PROT_WRITE,
++                            flags,
++                            fd,
++                            start as libc::off_t,
++                        )
++                    };
++                    if ret == libc::MAP_FAILED {
++                        return Err(io::Error::last_os_error());
++                    }
++                    extents += 1;
++                    data_bytes += stop - start;
++                    pos = stop;
++                }
++            } else {
++                // SAFETY: replaces exactly one region of guest memory, which stays mapped at
++                // the same host address for the device threads.
++                let ret = unsafe {
++                    libc::mmap(
++                        host.cast(),
++                        len as usize,
++                        libc::PROT_READ | libc::PROT_WRITE,
++                        flags,
++                        file.as_raw_fd(),
++                        file_off as libc::off_t,
++                    )
++                };
++                if ret == libc::MAP_FAILED {
++                    return Err(io::Error::last_os_error());
++                }
++            }
++            mmap_ms += t.elapsed().as_secs_f64() * 1000.0;
++            let t = Instant::now();
++            self.hvf_vm
++                .map_memory(host as u64, gpa, len)
++                .map_err(|e| io::Error::other(format!("hv_vm_map: {e:?}")))?;
++            map_ms += t.elapsed().as_secs_f64() * 1000.0;
++            file_off += len;
++        }
++        self.ram_file_backed
++            .store(true, std::sync::atomic::Ordering::Relaxed);
++        *self.ram_file.lock().unwrap() = std::fs::canonicalize(path).ok();
++        Ok(format!(
++            "\"openMs\":{open_ms:.3},\"hvUnmapMs\":{unmap_ms:.3},\"mmapMs\":{mmap_ms:.3},\"hvMapMs\":{map_ms:.3},\"dataExtents\":{extents},\"dataBytes\":{data_bytes}"
++        ))
++    }
++}
++
+ /// Encapsulates configuration parameters for the guest vCPUS.
+ #[derive(Debug, Eq, PartialEq)]
+ pub struct VcpuConfig {
+diff --git a/src/libkrun/src/vmm/mod.rs b/src/libkrun/src/vmm/mod.rs
+index 422bd60..4b13491 100644
+--- a/src/libkrun/src/vmm/mod.rs
++++ b/src/libkrun/src/vmm/mod.rs
+@@ -229,6 +229,22 @@ enum VcpuRunState {
+ pub enum VmCtl {
+     Pause,
+     Resume,
++    /// Spike (Moonpool): pause, then write guest RAM to a file. Answers with JSON or an error.
++    #[cfg(target_os = "macos")]
++    Park {
++        path: String,
++        sparse: bool,
++        nocache: bool,
++        reply: std::sync::mpsc::Sender<std::result::Result<String, String>>,
++    },
++    /// Spike (Moonpool): map the parked file over guest RAM lazily, then resume.
++    #[cfg(target_os = "macos")]
++    Wake {
++        path: String,
++        shared: bool,
++        anon_holes: bool,
++        reply: std::sync::mpsc::Sender<std::result::Result<String, String>>,
++    },
+ }
+ 
+ impl Vmm {
+@@ -320,6 +336,52 @@ impl Vmm {
+         Ok(())
+     }
+ 
++    /// Spike (Moonpool): freeze the vCPUs and write guest RAM to `path`. The VM stays paused.
++    #[cfg(target_os = "macos")]
++    pub fn park(
++        &mut self,
++        path: &str,
++        sparse: bool,
++        nocache: bool,
++    ) -> std::result::Result<String, String> {
++        let t0 = std::time::Instant::now();
++        self.pause()?;
++        let pause_ms = t0.elapsed().as_secs_f64() * 1000.0;
++        let fields = self
++            .vm
++            .park_memory(&self.guest_memory, path, sparse, nocache)
++            .map_err(|e| format!("park_memory: {e}"))?;
++        Ok(format!(
++            "{{\"pauseMs\":{pause_ms:.3},{fields},\"parkMs\":{:.3}}}",
++            t0.elapsed().as_secs_f64() * 1000.0
++        ))
++    }
++
++    /// Spike (Moonpool): replace guest RAM with a lazy mapping of `path` and resume the vCPUs.
++    #[cfg(target_os = "macos")]
++    pub fn wake(
++        &mut self,
++        path: &str,
++        shared: bool,
++        anon_holes: bool,
++    ) -> std::result::Result<String, String> {
++        if !self.paused {
++            return Err("wake: the VM is not paused".to_string());
++        }
++        let t0 = std::time::Instant::now();
++        let fields = self
++            .vm
++            .wake_memory(&self.guest_memory, path, shared, anon_holes)
++            .map_err(|e| format!("wake_memory: {e}"))?;
++        let t1 = std::time::Instant::now();
++        self.resume()?;
++        Ok(format!(
++            "{{{fields},\"resumeMs\":{:.3},\"wakeMs\":{:.3}}}",
++            t1.elapsed().as_secs_f64() * 1000.0,
++            t0.elapsed().as_secs_f64() * 1000.0
++        ))
++    }
++
+     /// Wake every vCPU previously frozen by [`Vmm::pause`], advancing the vtimer
+     /// offset by the time spent paused. Idempotent: resuming a running VM is a
+     /// no-op.
+@@ -614,9 +676,29 @@ impl Subscriber for Vmm {
+         #[cfg(any(target_os = "macos", target_os = "linux"))]
+         if source == self.vm_ctl_rx.as_raw_fd() && event_set == EventSet::IN {
+             while let Ok(Some(req)) = self.vm_ctl_rx.try_recv() {
+-                let res = match req {
++                let res = match &req {
+                     VmCtl::Pause => self.pause(),
+                     VmCtl::Resume => self.resume(),
++                    #[cfg(target_os = "macos")]
++                    VmCtl::Park {
++                        path,
++                        sparse,
++                        nocache,
++                        reply,
++                    } => {
++                        let _ = reply.send(self.park(path, *sparse, *nocache));
++                        Ok(())
++                    }
++                    #[cfg(target_os = "macos")]
++                    VmCtl::Wake {
++                        path,
++                        shared,
++                        anon_holes,
++                        reply,
++                    } => {
++                        let _ = reply.send(self.wake(path, *shared, *anon_holes));
++                        Ok(())
++                    }
+                 };
+                 if let Err(e) = res {
+                     error!("vm {req:?} failed: {e}");

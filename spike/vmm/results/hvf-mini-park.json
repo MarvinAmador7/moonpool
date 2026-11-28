@@ -1,0 +1,1569 @@
+{
+ "host": "mini-m4pro",
+ "vmm": "libkrun 0fe2a58 + park/wake patch (HVF)",
+ "cpus": 4,
+ "memMib": 4096,
+ "cmdline": "console=hvc0 quiet panic=-1 init_on_free=1",
+ "macos": "26.6.2",
+ "cpu": "Apple M4 Pro",
+ "started": "2026-11-28T09:16:51",
+ "park": {
+  "rows": [
+   {
+    "label": "park",
+    "typecheckColdMs": 2324.4,
+    "typecheckWarmMs": 1944.1,
+    "before": {
+     "footprintMb": 4496.7,
+     "residentMb": 4499.8
+    },
+    "parkHostMs": 643.5,
+    "park": {
+     "pauseMs": 0.028,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 291454976,
+     "absentPages": 0,
+     "zeroPages": 244355,
+     "mincoreMs": 87.035,
+     "writeMs": 400.43,
+     "fsyncMs": 242.645,
+     "parkMs": 643.111
+    },
+    "afterPark": {
+     "footprintMb": 8611.3,
+     "residentMb": 8612.7
+    },
+    "stateOnDiskMb": 515.2,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 6.8,
+    "wakeHostMs": 41.36,
+    "firstTrueMs": 5.86,
+    "wakeToFirstTrueMs": 47.23,
+    "wake": {
+     "openMs": 0.04,
+     "hvUnmapMs": 15.877,
+     "mmapMs": 24.981,
+     "hvMapMs": 0.009,
+     "resumeMs": 0.045,
+     "wakeMs": 41.013
+    },
+    "afterWake": {
+     "footprintMb": 22.8,
+     "residentMb": 28.7
+    },
+    "afterFirstTrue": {
+     "footprintMb": 33.0,
+     "residentMb": 46.4
+    },
+    "typecheckFirstAfterWakeMs": 2470.6,
+    "afterFirstTypecheck": {
+     "footprintMb": 549.5,
+     "residentMb": 627.7
+    },
+    "typecheckSecondAfterWakeMs": 1990.8,
+    "typecheckThirdAfterWakeMs": 1970.8,
+    "afterThirdTypecheck": {
+     "footprintMb": 591.8,
+     "residentMb": 669.4
+    },
+    "penaltyMs": 526.5,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "park2HostMs": 1070.2,
+    "park2": {
+     "pauseMs": 0.114,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 493256704,
+     "absentPages": 0,
+     "zeroPages": 232038,
+     "mincoreMs": 116.057,
+     "writeMs": 866.884,
+     "fsyncMs": 202.456,
+     "parkMs": 1069.671
+    },
+    "state2OnDiskMb": 598.1,
+    "wake2HostMs": 19.37,
+    "firstTrue2Ms": 4.19,
+    "typecheckFirstAfterWake2Ms": 2273.1,
+    "afterWake2Typecheck": {
+     "footprintMb": 615.1,
+     "residentMb": 700.8
+    },
+    "shutdownMs": 105.2
+   },
+   {
+    "label": "park",
+    "typecheckColdMs": 2316.6,
+    "typecheckWarmMs": 1966.6,
+    "before": {
+     "footprintMb": 4496.7,
+     "residentMb": 4499.8
+    },
+    "parkHostMs": 673.1,
+    "park": {
+     "pauseMs": 0.124,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 291340288,
+     "absentPages": 0,
+     "zeroPages": 244362,
+     "mincoreMs": 107.643,
+     "writeMs": 404.806,
+     "fsyncMs": 267.259,
+     "parkMs": 672.223
+    },
+    "afterPark": {
+     "footprintMb": 8611.5,
+     "residentMb": 8613.0
+    },
+    "stateOnDiskMb": 534.3,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 6.8,
+    "wakeHostMs": 38.8,
+    "firstTrueMs": 7.05,
+    "wakeToFirstTrueMs": 45.87,
+    "wake": {
+     "openMs": 0.043,
+     "hvUnmapMs": 14.8,
+     "mmapMs": 23.489,
+     "hvMapMs": 0.01,
+     "resumeMs": 0.041,
+     "wakeMs": 38.443
+    },
+    "afterWake": {
+     "footprintMb": 23.1,
+     "residentMb": 29.0
+    },
+    "afterFirstTrue": {
+     "footprintMb": 32.4,
+     "residentMb": 45.6
+    },
+    "typecheckFirstAfterWakeMs": 2488.9,
+    "afterFirstTypecheck": {
+     "footprintMb": 552.6,
+     "residentMb": 630.5
+    },
+    "typecheckSecondAfterWakeMs": 2009.6,
+    "typecheckThirdAfterWakeMs": 2008.7,
+    "afterThirdTypecheck": {
+     "footprintMb": 581.7,
+     "residentMb": 658.9
+    },
+    "penaltyMs": 522.3,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "park2HostMs": 1046.3,
+    "park2": {
+     "pauseMs": 0.09,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 496451584,
+     "absentPages": 0,
+     "zeroPages": 231843,
+     "mincoreMs": 130.287,
+     "writeMs": 857.954,
+     "fsyncMs": 187.498,
+     "parkMs": 1045.826
+    },
+    "state2OnDiskMb": 592.2,
+    "wake2HostMs": 18.22,
+    "firstTrue2Ms": 5.25,
+    "typecheckFirstAfterWake2Ms": 2245.2,
+    "afterWake2Typecheck": {
+     "footprintMb": 595.4,
+     "residentMb": 686.8
+    },
+    "shutdownMs": 110.5
+   },
+   {
+    "label": "park",
+    "typecheckColdMs": 2348.8,
+    "typecheckWarmMs": 1977.4,
+    "before": {
+     "footprintMb": 4496.7,
+     "residentMb": 4499.8
+    },
+    "parkHostMs": 671.0,
+    "park": {
+     "pauseMs": 0.175,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 291176448,
+     "absentPages": 0,
+     "zeroPages": 244372,
+     "mincoreMs": 105.73,
+     "writeMs": 428.325,
+     "fsyncMs": 241.595,
+     "parkMs": 670.121
+    },
+    "afterPark": {
+     "footprintMb": 8611.5,
+     "residentMb": 8613.0
+    },
+    "stateOnDiskMb": 578.9,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 6.8,
+    "wakeHostMs": 38.17,
+    "firstTrueMs": 8.1,
+    "wakeToFirstTrueMs": 46.29,
+    "wake": {
+     "openMs": 0.05,
+     "hvUnmapMs": 14.73,
+     "mmapMs": 22.878,
+     "hvMapMs": 0.008,
+     "resumeMs": 0.083,
+     "wakeMs": 37.817
+    },
+    "afterWake": {
+     "footprintMb": 23.2,
+     "residentMb": 29.3
+    },
+    "afterFirstTrue": {
+     "footprintMb": 32.5,
+     "residentMb": 45.7
+    },
+    "typecheckFirstAfterWakeMs": 2624.2,
+    "afterFirstTypecheck": {
+     "footprintMb": 551.7,
+     "residentMb": 629.5
+    },
+    "typecheckSecondAfterWakeMs": 2025.8,
+    "typecheckThirdAfterWakeMs": 2062.2,
+    "afterThirdTypecheck": {
+     "footprintMb": 584.5,
+     "residentMb": 661.7
+    },
+    "penaltyMs": 646.8,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "park2HostMs": 924.9,
+    "park2": {
+     "pauseMs": 0.088,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 487243776,
+     "absentPages": 0,
+     "zeroPages": 232405,
+     "mincoreMs": 134.004,
+     "writeMs": 732.998,
+     "fsyncMs": 191.18,
+     "parkMs": 924.447
+    },
+    "state2OnDiskMb": 559.0,
+    "wake2HostMs": 18.37,
+    "firstTrue2Ms": 4.46,
+    "typecheckFirstAfterWake2Ms": 2218.7,
+    "afterWake2Typecheck": {
+     "footprintMb": 591.6,
+     "residentMb": 684.3
+    },
+    "shutdownMs": 98.6
+   },
+   {
+    "label": "park",
+    "typecheckColdMs": 2370.3,
+    "typecheckWarmMs": 2022.2,
+    "before": {
+     "footprintMb": 4496.9,
+     "residentMb": 4500.1
+    },
+    "parkHostMs": 649.0,
+    "park": {
+     "pauseMs": 0.131,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 289193984,
+     "absentPages": 0,
+     "zeroPages": 244493,
+     "mincoreMs": 111.602,
+     "writeMs": 406.127,
+     "fsyncMs": 242.067,
+     "parkMs": 648.351
+    },
+    "afterPark": {
+     "footprintMb": 8611.6,
+     "residentMb": 8613.0
+    },
+    "stateOnDiskMb": 401.1,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 6.7,
+    "wakeHostMs": 41.76,
+    "firstTrueMs": 8.93,
+    "wakeToFirstTrueMs": 50.71,
+    "wake": {
+     "openMs": 0.036,
+     "hvUnmapMs": 16.214,
+     "mmapMs": 25.017,
+     "hvMapMs": 0.009,
+     "resumeMs": 0.04,
+     "wakeMs": 41.385
+    },
+    "afterWake": {
+     "footprintMb": 23.1,
+     "residentMb": 29.0
+    },
+    "afterFirstTrue": {
+     "footprintMb": 33.7,
+     "residentMb": 47.0
+    },
+    "typecheckFirstAfterWakeMs": 2284.2,
+    "afterFirstTypecheck": {
+     "footprintMb": 552.1,
+     "residentMb": 631.0
+    },
+    "typecheckSecondAfterWakeMs": 2140.6,
+    "typecheckThirdAfterWakeMs": 2172.1,
+    "afterThirdTypecheck": {
+     "footprintMb": 590.8,
+     "residentMb": 669.0
+    },
+    "penaltyMs": 262.0,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "park2HostMs": 844.3,
+    "park2": {
+     "pauseMs": 0.089,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 475807744,
+     "absentPages": 0,
+     "zeroPages": 233103,
+     "mincoreMs": 114.439,
+     "writeMs": 681.372,
+     "fsyncMs": 162.15,
+     "parkMs": 843.833
+    },
+    "state2OnDiskMb": 553.8,
+    "wake2HostMs": 18.24,
+    "firstTrue2Ms": 3.9,
+    "typecheckFirstAfterWake2Ms": 2244.8,
+    "afterWake2Typecheck": {
+     "footprintMb": 569.1,
+     "residentMb": 663.7
+    },
+    "shutdownMs": 112.7
+   },
+   {
+    "label": "park",
+    "typecheckColdMs": 2527.9,
+    "typecheckWarmMs": 2048.1,
+    "before": {
+     "footprintMb": 4496.7,
+     "residentMb": 4499.9
+    },
+    "parkHostMs": 555.4,
+    "park": {
+     "pauseMs": 0.097,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 292323328,
+     "absentPages": 0,
+     "zeroPages": 244302,
+     "mincoreMs": 103.437,
+     "writeMs": 407.497,
+     "fsyncMs": 147.172,
+     "parkMs": 554.794
+    },
+    "afterPark": {
+     "footprintMb": 8611.5,
+     "residentMb": 8613.0
+    },
+    "stateOnDiskMb": 437.8,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 6.8,
+    "wakeHostMs": 39.28,
+    "firstTrueMs": 8.43,
+    "wakeToFirstTrueMs": 47.73,
+    "wake": {
+     "openMs": 0.047,
+     "hvUnmapMs": 14.961,
+     "mmapMs": 23.819,
+     "hvMapMs": 0.008,
+     "resumeMs": 0.052,
+     "wakeMs": 38.948
+    },
+    "afterWake": {
+     "footprintMb": 23.1,
+     "residentMb": 28.9
+    },
+    "afterFirstTrue": {
+     "footprintMb": 35.2,
+     "residentMb": 48.5
+    },
+    "typecheckFirstAfterWakeMs": 2387.9,
+    "afterFirstTypecheck": {
+     "footprintMb": 561.7,
+     "residentMb": 639.8
+    },
+    "typecheckSecondAfterWakeMs": 2058.2,
+    "typecheckThirdAfterWakeMs": 2050.8,
+    "afterThirdTypecheck": {
+     "footprintMb": 596.6,
+     "residentMb": 673.9
+    },
+    "penaltyMs": 339.8,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "park2HostMs": 1079.1,
+    "park2": {
+     "pauseMs": 0.084,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 508723200,
+     "absentPages": 0,
+     "zeroPages": 231094,
+     "mincoreMs": 112.317,
+     "writeMs": 865.409,
+     "fsyncMs": 213.139,
+     "parkMs": 1078.723
+    },
+    "state2OnDiskMb": 582.9,
+    "wake2HostMs": 18.22,
+    "firstTrue2Ms": 5.23,
+    "typecheckFirstAfterWake2Ms": 2266.5,
+    "afterWake2Typecheck": {
+     "footprintMb": 615.4,
+     "residentMb": 703.1
+    },
+    "shutdownMs": 182.1
+   }
+  ],
+  "summary": {
+   "typecheckWarmMs": {
+    "min": 1944.1,
+    "median": 1977.4,
+    "max": 2048.1,
+    "n": 5
+   },
+   "parkMs": {
+    "min": 554.79,
+    "median": 648.35,
+    "max": 672.22,
+    "n": 5
+   },
+   "parkWriteMs": {
+    "min": 400.43,
+    "median": 406.13,
+    "max": 428.32,
+    "n": 5
+   },
+   "parkFsyncMs": {
+    "min": 147.17,
+    "median": 242.07,
+    "max": 267.26,
+    "n": 5
+   },
+   "stateOnDiskMb": {
+    "min": 401.1,
+    "median": 515.2,
+    "max": 578.9,
+    "n": 5
+   },
+   "stateInCachePct": {
+    "min": 6.7,
+    "median": 6.8,
+    "max": 6.8,
+    "n": 5
+   },
+   "wakeMs": {
+    "min": 37.82,
+    "median": 38.95,
+    "max": 41.38,
+    "n": 5
+   },
+   "firstTrueMs": {
+    "min": 5.86,
+    "median": 8.1,
+    "max": 8.93,
+    "n": 5
+   },
+   "wakeToFirstTrueMs": {
+    "min": 45.87,
+    "median": 47.23,
+    "max": 50.71,
+    "n": 5
+   },
+   "typecheckFirstAfterWakeMs": {
+    "min": 2284.2,
+    "median": 2470.6,
+    "max": 2624.2,
+    "n": 5
+   },
+   "typecheckSecondAfterWakeMs": {
+    "min": 1990.8,
+    "median": 2025.8,
+    "max": 2140.6,
+    "n": 5
+   },
+   "penaltyMs": {
+    "min": 262.0,
+    "median": 522.3,
+    "max": 646.8,
+    "n": 5
+   },
+   "footprintBeforeMb": {
+    "min": 4496.7,
+    "median": 4496.7,
+    "max": 4496.9,
+    "n": 5
+   },
+   "footprintAfterWakeMb": {
+    "min": 22.8,
+    "median": 23.1,
+    "max": 23.2,
+    "n": 5
+   },
+   "residentAfterWakeMb": {
+    "min": 28.7,
+    "median": 29.0,
+    "max": 29.3,
+    "n": 5
+   },
+   "footprintAfterFirstTypecheckMb": {
+    "min": 549.5,
+    "median": 552.1,
+    "max": 561.7,
+    "n": 5
+   },
+   "residentAfterFirstTypecheckMb": {
+    "min": 627.7,
+    "median": 630.5,
+    "max": 639.8,
+    "n": 5
+   },
+   "park2Ms": {
+    "min": 843.83,
+    "median": 1045.83,
+    "max": 1078.72,
+    "n": 5
+   },
+   "typecheckFirstAfterWake2Ms": {
+    "min": 2218.7,
+    "median": 2245.2,
+    "max": 2273.1,
+    "n": 5
+   }
+  }
+ },
+ "parkfull": {
+  "rows": [
+   {
+    "label": "parkfull",
+    "typecheckColdMs": 2381.0,
+    "typecheckWarmMs": 2042.1,
+    "before": {
+     "footprintMb": 4496.0,
+     "residentMb": 4499.1
+    },
+    "parkHostMs": 3105.2,
+    "park": {
+     "pauseMs": 0.101,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 4294967296,
+     "absentPages": 0,
+     "zeroPages": 0,
+     "mincoreMs": 0.0,
+     "writeMs": 3071.752,
+     "fsyncMs": 32.576,
+     "parkMs": 3104.472
+    },
+    "afterPark": {
+     "footprintMb": 8611.3,
+     "residentMb": 8612.8
+    },
+    "stateOnDiskMb": 4295.0,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 25.4,
+    "wakeHostMs": 46.33,
+    "firstTrueMs": 88.52,
+    "wakeToFirstTrueMs": 134.88,
+    "wake": {
+     "openMs": 0.051,
+     "hvUnmapMs": 16.954,
+     "mmapMs": 29.041,
+     "hvMapMs": 0.009,
+     "resumeMs": 0.055,
+     "wakeMs": 46.176
+    },
+    "afterWake": {
+     "footprintMb": 22.7,
+     "residentMb": 28.3
+    },
+    "afterFirstTrue": {
+     "footprintMb": 33.9,
+     "residentMb": 46.9
+    },
+    "typecheckFirstAfterWakeMs": 3384.7,
+    "afterFirstTypecheck": {
+     "footprintMb": 550.2,
+     "residentMb": 627.7
+    },
+    "typecheckSecondAfterWakeMs": 2063.6,
+    "typecheckThirdAfterWakeMs": 2047.1,
+    "afterThirdTypecheck": {
+     "footprintMb": 592.3,
+     "residentMb": 669.0
+    },
+    "penaltyMs": 1342.6,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "shutdownMs": 225.6
+   },
+   {
+    "label": "parkfull",
+    "typecheckColdMs": 2389.4,
+    "typecheckWarmMs": 2016.0,
+    "before": {
+     "footprintMb": 4496.7,
+     "residentMb": 4499.8
+    },
+    "parkHostMs": 6849.7,
+    "park": {
+     "pauseMs": 1.634,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 4294967296,
+     "absentPages": 0,
+     "zeroPages": 0,
+     "mincoreMs": 0.0,
+     "writeMs": 6542.94,
+     "fsyncMs": 303.065,
+     "parkMs": 6847.771
+    },
+    "afterPark": {
+     "footprintMb": 8611.2,
+     "residentMb": 8612.7
+    },
+    "stateOnDiskMb": 4295.0,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 27.4,
+    "wakeHostMs": 43.36,
+    "firstTrueMs": 92.11,
+    "wakeToFirstTrueMs": 135.61,
+    "wake": {
+     "openMs": 0.034,
+     "hvUnmapMs": 15.641,
+     "mmapMs": 27.39,
+     "hvMapMs": 0.008,
+     "resumeMs": 0.056,
+     "wakeMs": 43.191
+    },
+    "afterWake": {
+     "footprintMb": 22.6,
+     "residentMb": 28.2
+    },
+    "afterFirstTrue": {
+     "footprintMb": 36.7,
+     "residentMb": 49.8
+    },
+    "typecheckFirstAfterWakeMs": 3463.0,
+    "afterFirstTypecheck": {
+     "footprintMb": 556.3,
+     "residentMb": 633.8
+    },
+    "typecheckSecondAfterWakeMs": 2052.0,
+    "typecheckThirdAfterWakeMs": 2113.6,
+    "afterThirdTypecheck": {
+     "footprintMb": 583.5,
+     "residentMb": 660.5
+    },
+    "penaltyMs": 1447.0,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "shutdownMs": 297.5
+   },
+   {
+    "label": "parkfull",
+    "typecheckColdMs": 2375.0,
+    "typecheckWarmMs": 2022.9,
+    "before": {
+     "footprintMb": 4496.4,
+     "residentMb": 4499.6
+    },
+    "parkHostMs": 1755.9,
+    "park": {
+     "pauseMs": 0.119,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 4294967296,
+     "absentPages": 0,
+     "zeroPages": 0,
+     "mincoreMs": 0.0,
+     "writeMs": 1664.841,
+     "fsyncMs": 90.174,
+     "parkMs": 1755.163
+    },
+    "afterPark": {
+     "footprintMb": 8611.2,
+     "residentMb": 8612.7
+    },
+    "stateOnDiskMb": 4295.0,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 27.2,
+    "wakeHostMs": 43.38,
+    "firstTrueMs": 93.75,
+    "wakeToFirstTrueMs": 137.15,
+    "wake": {
+     "openMs": 0.053,
+     "hvUnmapMs": 15.795,
+     "mmapMs": 27.213,
+     "hvMapMs": 0.009,
+     "resumeMs": 0.055,
+     "wakeMs": 43.195
+    },
+    "afterWake": {
+     "footprintMb": 22.6,
+     "residentMb": 28.2
+    },
+    "afterFirstTrue": {
+     "footprintMb": 32.4,
+     "residentMb": 45.6
+    },
+    "typecheckFirstAfterWakeMs": 3514.5,
+    "afterFirstTypecheck": {
+     "footprintMb": 555.4,
+     "residentMb": 632.5
+    },
+    "typecheckSecondAfterWakeMs": 2039.2,
+    "typecheckThirdAfterWakeMs": 2042.3,
+    "afterThirdTypecheck": {
+     "footprintMb": 589.0,
+     "residentMb": 665.3
+    },
+    "penaltyMs": 1491.6,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "shutdownMs": 256.8
+   }
+  ],
+  "summary": {
+   "typecheckWarmMs": {
+    "min": 2016.0,
+    "median": 2022.9,
+    "max": 2042.1,
+    "n": 3
+   },
+   "parkMs": {
+    "min": 1755.16,
+    "median": 3104.47,
+    "max": 6847.77,
+    "n": 3
+   },
+   "parkWriteMs": {
+    "min": 1664.84,
+    "median": 3071.75,
+    "max": 6542.94,
+    "n": 3
+   },
+   "parkFsyncMs": {
+    "min": 32.58,
+    "median": 90.17,
+    "max": 303.06,
+    "n": 3
+   },
+   "stateOnDiskMb": {
+    "min": 4295.0,
+    "median": 4295.0,
+    "max": 4295.0,
+    "n": 3
+   },
+   "stateInCachePct": {
+    "min": 25.4,
+    "median": 27.2,
+    "max": 27.4,
+    "n": 3
+   },
+   "wakeMs": {
+    "min": 43.19,
+    "median": 43.2,
+    "max": 46.18,
+    "n": 3
+   },
+   "firstTrueMs": {
+    "min": 88.52,
+    "median": 92.11,
+    "max": 93.75,
+    "n": 3
+   },
+   "wakeToFirstTrueMs": {
+    "min": 134.88,
+    "median": 135.61,
+    "max": 137.15,
+    "n": 3
+   },
+   "typecheckFirstAfterWakeMs": {
+    "min": 3384.7,
+    "median": 3463.0,
+    "max": 3514.5,
+    "n": 3
+   },
+   "typecheckSecondAfterWakeMs": {
+    "min": 2039.2,
+    "median": 2052.0,
+    "max": 2063.6,
+    "n": 3
+   },
+   "penaltyMs": {
+    "min": 1342.6,
+    "median": 1447.0,
+    "max": 1491.6,
+    "n": 3
+   },
+   "footprintBeforeMb": {
+    "min": 4496.0,
+    "median": 4496.4,
+    "max": 4496.7,
+    "n": 3
+   },
+   "footprintAfterWakeMb": {
+    "min": 22.6,
+    "median": 22.6,
+    "max": 22.7,
+    "n": 3
+   },
+   "residentAfterWakeMb": {
+    "min": 28.2,
+    "median": 28.2,
+    "max": 28.3,
+    "n": 3
+   },
+   "footprintAfterFirstTypecheckMb": {
+    "min": 550.2,
+    "median": 555.4,
+    "max": 556.3,
+    "n": 3
+   },
+   "residentAfterFirstTypecheckMb": {
+    "min": 627.7,
+    "median": 632.5,
+    "max": 633.8,
+    "n": 3
+   },
+   "park2Ms": null,
+   "typecheckFirstAfterWake2Ms": null
+  }
+ },
+ "parkcold": {
+  "rows": [
+   {
+    "label": "parkcold",
+    "typecheckColdMs": 2398.3,
+    "typecheckWarmMs": 2016.2,
+    "before": {
+     "footprintMb": 4495.8,
+     "residentMb": 4499.0
+    },
+    "parkHostMs": 525.2,
+    "park": {
+     "pauseMs": 0.07,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 289062912,
+     "absentPages": 0,
+     "zeroPages": 244501,
+     "mincoreMs": 101.6,
+     "writeMs": 458.725,
+     "fsyncMs": 63.611,
+     "parkMs": 522.436
+    },
+    "afterPark": {
+     "footprintMb": 8611.5,
+     "residentMb": 8613.0
+    },
+    "stateOnDiskMb": 459.6,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 0.0,
+    "wakeHostMs": 38.51,
+    "firstTrueMs": 118.03,
+    "wakeToFirstTrueMs": 156.67,
+    "wake": {
+     "openMs": 0.036,
+     "hvUnmapMs": 15.862,
+     "mmapMs": 22.329,
+     "hvMapMs": 0.009,
+     "resumeMs": 0.056,
+     "wakeMs": 38.361
+    },
+    "afterWake": {
+     "footprintMb": 22.9,
+     "residentMb": 28.6
+    },
+    "afterFirstTrue": {
+     "footprintMb": 37.7,
+     "residentMb": 50.9
+    },
+    "typecheckFirstAfterWakeMs": 2737.7,
+    "afterFirstTypecheck": {
+     "footprintMb": 553.6,
+     "residentMb": 632.7
+    },
+    "typecheckSecondAfterWakeMs": 2023.8,
+    "typecheckThirdAfterWakeMs": 2026.4,
+    "afterThirdTypecheck": {
+     "footprintMb": 579.9,
+     "residentMb": 658.3
+    },
+    "penaltyMs": 721.5,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "shutdownMs": 99.0
+   },
+   {
+    "label": "parkcold",
+    "typecheckColdMs": 2396.2,
+    "typecheckWarmMs": 2040.6,
+    "before": {
+     "footprintMb": 4496.0,
+     "residentMb": 4499.2
+    },
+    "parkHostMs": 525.8,
+    "park": {
+     "pauseMs": 0.077,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 289259520,
+     "absentPages": 0,
+     "zeroPages": 244489,
+     "mincoreMs": 111.309,
+     "writeMs": 464.46,
+     "fsyncMs": 60.721,
+     "parkMs": 525.276
+    },
+    "afterPark": {
+     "footprintMb": 8611.5,
+     "residentMb": 8613.0
+    },
+    "stateOnDiskMb": 461.2,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 0.0,
+    "wakeHostMs": 40.42,
+    "firstTrueMs": 101.66,
+    "wakeToFirstTrueMs": 142.1,
+    "wake": {
+     "openMs": 0.036,
+     "hvUnmapMs": 15.917,
+     "mmapMs": 24.231,
+     "hvMapMs": 0.008,
+     "resumeMs": 0.047,
+     "wakeMs": 40.292
+    },
+    "afterWake": {
+     "footprintMb": 22.9,
+     "residentMb": 28.5
+    },
+    "afterFirstTrue": {
+     "footprintMb": 32.4,
+     "residentMb": 45.8
+    },
+    "typecheckFirstAfterWakeMs": 2750.9,
+    "afterFirstTypecheck": {
+     "footprintMb": 550.0,
+     "residentMb": 628.7
+    },
+    "typecheckSecondAfterWakeMs": 2036.7,
+    "typecheckThirdAfterWakeMs": 2047.4,
+    "afterThirdTypecheck": {
+     "footprintMb": 595.1,
+     "residentMb": 673.2
+    },
+    "penaltyMs": 710.3,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "shutdownMs": 110.4
+   },
+   {
+    "label": "parkcold",
+    "typecheckColdMs": 2408.2,
+    "typecheckWarmMs": 2041.5,
+    "before": {
+     "footprintMb": 4496.1,
+     "residentMb": 4499.3
+    },
+    "parkHostMs": 562.2,
+    "park": {
+     "pauseMs": 0.086,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 291782656,
+     "absentPages": 0,
+     "zeroPages": 244335,
+     "mincoreMs": 112.043,
+     "writeMs": 497.548,
+     "fsyncMs": 63.856,
+     "parkMs": 561.524
+    },
+    "afterPark": {
+     "footprintMb": 8611.6,
+     "residentMb": 8613.0
+    },
+    "stateOnDiskMb": 482.3,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 0.0,
+    "wakeHostMs": 38.4,
+    "firstTrueMs": 102.29,
+    "wakeToFirstTrueMs": 140.83,
+    "wake": {
+     "openMs": 0.032,
+     "hvUnmapMs": 15.851,
+     "mmapMs": 22.251,
+     "hvMapMs": 0.008,
+     "resumeMs": 0.063,
+     "wakeMs": 38.271
+    },
+    "afterWake": {
+     "footprintMb": 22.9,
+     "residentMb": 28.6
+    },
+    "afterFirstTrue": {
+     "footprintMb": 33.0,
+     "residentMb": 46.4
+    },
+    "typecheckFirstAfterWakeMs": 2765.3,
+    "afterFirstTypecheck": {
+     "footprintMb": 555.2,
+     "residentMb": 633.2
+    },
+    "typecheckSecondAfterWakeMs": 2064.9,
+    "typecheckThirdAfterWakeMs": 2051.9,
+    "afterThirdTypecheck": {
+     "footprintMb": 582.8,
+     "residentMb": 660.0
+    },
+    "penaltyMs": 723.8,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "shutdownMs": 112.1
+   }
+  ],
+  "summary": {
+   "typecheckWarmMs": {
+    "min": 2016.2,
+    "median": 2040.6,
+    "max": 2041.5,
+    "n": 3
+   },
+   "parkMs": {
+    "min": 522.44,
+    "median": 525.28,
+    "max": 561.52,
+    "n": 3
+   },
+   "parkWriteMs": {
+    "min": 458.73,
+    "median": 464.46,
+    "max": 497.55,
+    "n": 3
+   },
+   "parkFsyncMs": {
+    "min": 60.72,
+    "median": 63.61,
+    "max": 63.86,
+    "n": 3
+   },
+   "stateOnDiskMb": {
+    "min": 459.6,
+    "median": 461.2,
+    "max": 482.3,
+    "n": 3
+   },
+   "stateInCachePct": {
+    "min": 0.0,
+    "median": 0.0,
+    "max": 0.0,
+    "n": 3
+   },
+   "wakeMs": {
+    "min": 38.27,
+    "median": 38.36,
+    "max": 40.29,
+    "n": 3
+   },
+   "firstTrueMs": {
+    "min": 101.66,
+    "median": 102.29,
+    "max": 118.03,
+    "n": 3
+   },
+   "wakeToFirstTrueMs": {
+    "min": 140.83,
+    "median": 142.1,
+    "max": 156.67,
+    "n": 3
+   },
+   "typecheckFirstAfterWakeMs": {
+    "min": 2737.7,
+    "median": 2750.9,
+    "max": 2765.3,
+    "n": 3
+   },
+   "typecheckSecondAfterWakeMs": {
+    "min": 2023.8,
+    "median": 2036.7,
+    "max": 2064.9,
+    "n": 3
+   },
+   "penaltyMs": {
+    "min": 710.3,
+    "median": 721.5,
+    "max": 723.8,
+    "n": 3
+   },
+   "footprintBeforeMb": {
+    "min": 4495.8,
+    "median": 4496.0,
+    "max": 4496.1,
+    "n": 3
+   },
+   "footprintAfterWakeMb": {
+    "min": 22.9,
+    "median": 22.9,
+    "max": 22.9,
+    "n": 3
+   },
+   "residentAfterWakeMb": {
+    "min": 28.5,
+    "median": 28.6,
+    "max": 28.6,
+    "n": 3
+   },
+   "footprintAfterFirstTypecheckMb": {
+    "min": 550.0,
+    "median": 553.6,
+    "max": 555.2,
+    "n": 3
+   },
+   "residentAfterFirstTypecheckMb": {
+    "min": 628.7,
+    "median": 632.7,
+    "max": 633.2,
+    "n": 3
+   },
+   "park2Ms": null,
+   "typecheckFirstAfterWake2Ms": null
+  }
+ },
+ "parkshared": {
+  "rows": [
+   {
+    "label": "parkshared",
+    "typecheckColdMs": 2392.6,
+    "typecheckWarmMs": 2024.7,
+    "before": {
+     "footprintMb": 4496.7,
+     "residentMb": 4499.9
+    },
+    "parkHostMs": 562.0,
+    "park": {
+     "pauseMs": 0.12,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 289144832,
+     "absentPages": 0,
+     "zeroPages": 244496,
+     "mincoreMs": 106.586,
+     "writeMs": 422.92,
+     "fsyncMs": 138.165,
+     "parkMs": 561.236
+    },
+    "afterPark": {
+     "footprintMb": 8611.5,
+     "residentMb": 8613.0
+    },
+    "stateOnDiskMb": 467.4,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 6.7,
+    "wakeHostMs": 41.0,
+    "firstTrueMs": 7.05,
+    "wakeToFirstTrueMs": 48.07,
+    "wake": {
+     "openMs": 0.05,
+     "hvUnmapMs": 16.301,
+     "mmapMs": 24.162,
+     "hvMapMs": 0.009,
+     "resumeMs": 0.094,
+     "wakeMs": 40.685
+    },
+    "afterWake": {
+     "footprintMb": 22.9,
+     "residentMb": 29.3
+    },
+    "afterFirstTrue": {
+     "footprintMb": 23.3,
+     "residentMb": 50.6
+    },
+    "typecheckFirstAfterWakeMs": 2427.6,
+    "afterFirstTypecheck": {
+     "footprintMb": 23.4,
+     "residentMb": 620.3
+    },
+    "typecheckSecondAfterWakeMs": 2345.8,
+    "typecheckThirdAfterWakeMs": 2039.8,
+    "afterThirdTypecheck": {
+     "footprintMb": 23.5,
+     "residentMb": 650.9
+    },
+    "penaltyMs": 402.9,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "shutdownMs": 113.2
+   },
+   {
+    "label": "parkshared",
+    "typecheckColdMs": 2386.1,
+    "typecheckWarmMs": 2034.3,
+    "before": {
+     "footprintMb": 4496.1,
+     "residentMb": 4499.3
+    },
+    "parkHostMs": 669.5,
+    "park": {
+     "pauseMs": 0.111,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 292388864,
+     "absentPages": 0,
+     "zeroPages": 244298,
+     "mincoreMs": 108.683,
+     "writeMs": 424.762,
+     "fsyncMs": 243.986,
+     "parkMs": 668.88
+    },
+    "afterPark": {
+     "footprintMb": 8611.5,
+     "residentMb": 8613.0
+    },
+    "stateOnDiskMb": 550.3,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 6.8,
+    "wakeHostMs": 39.82,
+    "firstTrueMs": 9.68,
+    "wakeToFirstTrueMs": 49.51,
+    "wake": {
+     "openMs": 0.04,
+     "hvUnmapMs": 15.81,
+     "mmapMs": 23.497,
+     "hvMapMs": 0.008,
+     "resumeMs": 0.08,
+     "wakeMs": 39.494
+    },
+    "afterWake": {
+     "footprintMb": 23.0,
+     "residentMb": 29.4
+    },
+    "afterFirstTrue": {
+     "footprintMb": 23.4,
+     "residentMb": 50.8
+    },
+    "typecheckFirstAfterWakeMs": 2544.1,
+    "afterFirstTypecheck": {
+     "footprintMb": 23.5,
+     "residentMb": 639.9
+    },
+    "typecheckSecondAfterWakeMs": 2083.1,
+    "typecheckThirdAfterWakeMs": 2029.9,
+    "afterThirdTypecheck": {
+     "footprintMb": 23.5,
+     "residentMb": 667.6
+    },
+    "penaltyMs": 509.8,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "shutdownMs": 128.6
+   },
+   {
+    "label": "parkshared",
+    "typecheckColdMs": 2392.4,
+    "typecheckWarmMs": 2029.1,
+    "before": {
+     "footprintMb": 4495.8,
+     "residentMb": 4499.0
+    },
+    "parkHostMs": 575.1,
+    "park": {
+     "pauseMs": 0.121,
+     "regions": 1,
+     "ramBytes": 4294967296,
+     "writtenBytes": 288833536,
+     "absentPages": 0,
+     "zeroPages": 244515,
+     "mincoreMs": 109.252,
+     "writeMs": 417.346,
+     "fsyncMs": 156.861,
+     "parkMs": 574.354
+    },
+    "afterPark": {
+     "footprintMb": 8611.6,
+     "residentMb": 8613.0
+    },
+    "stateOnDiskMb": 423.3,
+    "stateSizeMb": 4295.0,
+    "stateInCachePct": 6.7,
+    "wakeHostMs": 39.9,
+    "firstTrueMs": 6.51,
+    "wakeToFirstTrueMs": 46.43,
+    "wake": {
+     "openMs": 0.05,
+     "hvUnmapMs": 15.931,
+     "mmapMs": 23.461,
+     "hvMapMs": 0.008,
+     "resumeMs": 0.052,
+     "wakeMs": 39.57
+    },
+    "afterWake": {
+     "footprintMb": 23.0,
+     "residentMb": 29.2
+    },
+    "afterFirstTrue": {
+     "footprintMb": 23.3,
+     "residentMb": 49.2
+    },
+    "typecheckFirstAfterWakeMs": 2351.8,
+    "afterFirstTypecheck": {
+     "footprintMb": 23.5,
+     "residentMb": 628.8
+    },
+    "typecheckSecondAfterWakeMs": 2049.4,
+    "typecheckThirdAfterWakeMs": 2026.7,
+    "afterThirdTypecheck": {
+     "footprintMb": 23.5,
+     "residentMb": 659.6
+    },
+    "penaltyMs": 322.7,
+    "sanity": [
+     "0",
+     "ok"
+    ],
+    "shutdownMs": 131.8
+   }
+  ],
+  "summary": {
+   "typecheckWarmMs": {
+    "min": 2024.7,
+    "median": 2029.1,
+    "max": 2034.3,
+    "n": 3
+   },
+   "parkMs": {
+    "min": 561.24,
+    "median": 574.35,
+    "max": 668.88,
+    "n": 3
+   },
+   "parkWriteMs": {
+    "min": 417.35,
+    "median": 422.92,
+    "max": 424.76,
+    "n": 3
+   },
+   "parkFsyncMs": {
+    "min": 138.16,
+    "median": 156.86,
+    "max": 243.99,
+    "n": 3
+   },
+   "stateOnDiskMb": {
+    "min": 423.3,
+    "median": 467.4,
+    "max": 550.3,
+    "n": 3
+   },
+   "stateInCachePct": {
+    "min": 6.7,
+    "median": 6.7,
+    "max": 6.8,
+    "n": 3
+   },
+   "wakeMs": {
+    "min": 39.49,
+    "median": 39.57,
+    "max": 40.69,
+    "n": 3
+   },
+   "firstTrueMs": {
+    "min": 6.51,
+    "median": 7.05,
+    "max": 9.68,
+    "n": 3
+   },
+   "wakeToFirstTrueMs": {
+    "min": 46.43,
+    "median": 48.07,
+    "max": 49.51,
+    "n": 3
+   },
+   "typecheckFirstAfterWakeMs": {
+    "min": 2351.8,
+    "median": 2427.6,
+    "max": 2544.1,
+    "n": 3
+   },
+   "typecheckSecondAfterWakeMs": {
+    "min": 2049.4,
+    "median": 2083.1,
+    "max": 2345.8,
+    "n": 3
+   },
+   "penaltyMs": {
+    "min": 322.7,
+    "median": 402.9,
+    "max": 509.8,
+    "n": 3
+   },
+   "footprintBeforeMb": {
+    "min": 4495.8,
+    "median": 4496.1,
+    "max": 4496.7,
+    "n": 3
+   },
+   "footprintAfterWakeMb": {
+    "min": 22.9,
+    "median": 23.0,
+    "max": 23.0,
+    "n": 3
+   },
+   "residentAfterWakeMb": {
+    "min": 29.2,
+    "median": 29.3,
+    "max": 29.4,
+    "n": 3
+   },
+   "footprintAfterFirstTypecheckMb": {
+    "min": 23.4,
+    "median": 23.5,
+    "max": 23.5,
+    "n": 3
+   },
+   "residentAfterFirstTypecheckMb": {
+    "min": 620.3,
+    "median": 628.8,
+    "max": 639.9,
+    "n": 3
+   },
+   "park2Ms": null,
+   "typecheckFirstAfterWake2Ms": null
+  }
+ },
+ "stress": [
+  {
+   "settleS": 0.3,
+   "cycles": 40,
+   "failedAt": null,
+   "parkMs": {
+    "min": 444.98,
+    "median": 682.27,
+    "max": 753.31,
+    "n": 40
+   },
+   "wakeMs": {
+    "min": 10.42,
+    "median": 10.74,
+    "max": 40.84,
+    "n": 40
+   }
+  },
+  {
+   "settleS": 0.0,
+   "cycles": 1,
+   "failedAt": 1,
+   "parkMs": {
+    "min": 416.82,
+    "median": 500.57,
+    "max": 584.33,
+    "n": 2
+   },
+   "wakeMs": {
+    "min": 10.58,
+    "median": 24.58,
+    "max": 38.58,
+    "n": 2
+   },
+   "error": "timeout('timed out')",
+   "console": "mpkrun: built in 3.9 ms, running\nmoonpool-agent: listening, 63.441 ms after kernel start\n[    0.334071] vmw_vsock_virtio_transport virtio2: tx:id 0 is not a head!\n"
+  },
+  {
+   "settleS": 0.0,
+   "cycles": 2,
+   "failedAt": 2,
+   "parkMs": {
+    "min": 415.75,
+    "median": 585.14,
+    "max": 675.65,
+    "n": 3
+   },
+   "wakeMs": {
+    "min": 10.5,
+    "median": 11.27,
+    "max": 38.8,
+    "n": 3
+   },
+   "error": "timeout('timed out')",
+   "console": "mpkrun: built in 4.0 ms, running\nmoonpool-agent: listening, 64.32 ms after kernel start\n[    0.431538] vmw_vsock_virtio_transport virtio2: tx:id 0 is not a head!\n"
+  },
+  {
+   "settleS": 0.0,
+   "cycles": 2,
+   "failedAt": 2,
+   "parkMs": {
+    "min": 414.86,
+    "median": 570.96,
+    "max": 672.65,
+    "n": 3
+   },
+   "wakeMs": {
+    "min": 10.46,
+    "median": 11.17,
+    "max": 39.12,
+    "n": 3
+   },
+   "error": "timeout('timed out')",
+   "console": "mpkrun: built in 3.8 ms, running\nmoonpool-agent: listening, 72.721 ms after kernel start\n[    0.434893] vmw_vsock_virtio_transport virtio2: tx:id 0 is not a head!\n"
+  },
+  {
+   "settleS": 0.05,
+   "cycles": 40,
+   "failedAt": null,
+   "parkMs": {
+    "min": 397.24,
+    "median": 629.48,
+    "max": 681.79,
+    "n": 40
+   },
+   "wakeMs": {
+    "min": 10.28,
+    "median": 10.6,
+    "max": 39.05,
+    "n": 40
+   }
+  }
+ ],
+ "finished": "2026-11-28T09:25:32"
+}
