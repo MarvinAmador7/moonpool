@@ -4,7 +4,7 @@
 - **Local commits only for now.** The GitHub repo (MarvinAmador7/moonpool, public, still empty) is the remote, but don't push until the owner says so.
 - SPEC.md is the source of truth. Change it in the same commit as the code that changes the design. Tag claims as the spec does: [T], [T mini], [V], [3P], [I], [U].
 - Measure on a quiet host. This Mac (16 GB) swaps under load and once gave timings 5–10× too slow.
-- **The Mac mini** (`ssh mar@Marvins-Mac-mini.local`: M4 Pro, 24 GB, macOS 26.6.2) is the benchmark host. It is also the owner's PerfLoop runner:
+- **The Mac mini** (`ssh mar@Marvins-Mac-mini.local`, or `ssh mar@marvins-mac-mini` when the `.local` name does not resolve: M4 Pro, 24 GB, macOS 26.6.2) is the benchmark host. It is also the owner's PerfLoop runner:
   - never run while `pgrep -fl perfloop` shows a run;
   - no sudo;
   - leave no VM or process running;
