@@ -219,7 +219,22 @@ final class Store: Sendable {
       guard !name.hasPrefix("."),
         let data = try? Data(contentsOf: directory.appendingPathComponent("\(name)/meta.json"))
       else { return nil }
-      return try? WireJSON.decode(TemplateInfo.self, from: data)
+      guard var info = try? WireJSON.decode(TemplateInfo.self, from: data) else { return nil }
+      info.diskPrivateBytes = HostProcess.privateBytes(templateDisk(name))
+      return info
+    }
+  }
+
+  /// The template built from this content, if there is one.
+  func template(key: String) -> TemplateInfo? { templates().first { $0.key == key } }
+
+  /// A content key is the caller's: a hash, or anything else that names what went in.
+  static func validateTemplateKey(_ key: String) throws {
+    let allowed = key.utf8.allSatisfy { byte in
+      (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x61 && byte <= 0x7A) || [0x2E, 0x5F, 0x3A, 0x2D].contains(byte)
+    }
+    guard !key.isEmpty, key.utf8.count <= 128, allowed else {
+      throw MoonpoolError(.invalid, "a template key is 1 to 128 of A-Z a-z 0-9 . _ : -", hint: "pass a hash of what went into the template")
     }
   }
 
@@ -236,7 +251,7 @@ final class Store: Sendable {
 
   /// Makes a template from a disk image. `source` is cloned when it is on the home's volume and copied when
   /// it is not; it is never opened as a filesystem.
-  func createTemplate(_ name: String, disk source: URL, sourceLabel: String) throws -> TemplateInfo {
+  func createTemplate(_ name: String, disk source: URL, sourceLabel: String, key: String? = nil) throws -> TemplateInfo {
     try Self.validateName(name, what: "template")
     let manager = FileManager.default
     let final = templateDirectory(name)
@@ -263,11 +278,12 @@ final class Store: Sendable {
         try manager.copyItem(at: source, to: disk)
       }
       chmod(disk.path, 0o400)
-      let result = TemplateInfo(name: name, createdAt: Date(), diskBytes: UInt64(info.st_size), source: sourceLabel)
+      var result = TemplateInfo(name: name, createdAt: Date(), diskBytes: UInt64(info.st_size), source: sourceLabel, key: key)
       try writePrivate(try WireJSON.encode(result), to: staging.appendingPathComponent("meta.json"))
       guard rename(staging.path, final.path) == 0 else {
         throw MoonpoolError(.invalid, "a template named \(name) already exists")
       }
+      result.diskPrivateBytes = HostProcess.privateBytes(templateDisk(name))
       return result
     } catch {
       try? manager.removeItem(at: staging)

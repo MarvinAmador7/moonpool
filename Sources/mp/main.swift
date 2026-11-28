@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import MoonpoolClient
 
@@ -11,7 +12,8 @@ let usage = """
     capacity | gc | events
     call METHOD [JSON]                      any socket method, with raw params
 
-    template create NAME (--disk PATH | --vm VM)
+    template create NAME (--disk PATH | --vm VM) [--key KEY]   an existing template with KEY is returned
+    template key [--with STRING]... FILE...                    sha256 of the files and strings, for --key
     template list | template delete NAME
 
     vm create --template T [--name N] [--cpus N] [--mem MIB] [--floor MIB] [--ttl SECONDS]
@@ -134,6 +136,25 @@ while let first = words.first, first.hasPrefix("--") {
 guard let command = words.first else { fail(usage, code: 2) }
 words.removeFirst()
 if command == "events" { options.events = true }
+
+// `template key` needs no helper: it only hashes its inputs.
+if command == "template", words.first == "key" {
+  let arguments = Arguments(Array(words.dropFirst()))
+  var hash = SHA256()
+  // Each part is framed by its length, so ("ab", "c") and ("a", "bc") differ.
+  func add(_ data: Data) {
+    hash.update(data: Data("\(data.count):".utf8))
+    hash.update(data: data)
+  }
+  for text in arguments.options["with"] ?? [] { add(Data(text.utf8)) }
+  for path in arguments.positional {
+    guard let data = FileManager.default.contents(atPath: path) else { fail("mp: cannot read \(path)") }
+    add(data)
+  }
+  guard !(arguments.positional.isEmpty && arguments.options["with"] == nil) else { fail("mp: template key needs a file or --with", code: 2) }
+  print("sha256:" + hash.finalize().map { String(format: "%02x", $0) }.joined())
+  exit(0)
+}
 
 let client: MoonpoolClient
 do { client = try MoonpoolClient(options) } catch { fail("mp: \(error)") }
@@ -407,7 +428,9 @@ do {
       var from: [String: JSONValue] = [:]
       if let disk = arguments.one("disk") { from["disk"] = .string(URL(fileURLWithPath: disk).standardizedFileURL.path) }
       if let vm = arguments.one("vm") { from["vm"] = .string(try resolve(vm)) }
-      show(try client.call("template.create", ["name": .string(arguments.at(0, "NAME")), "from": .object(from)]))
+      var params: [String: JSONValue] = ["name": .string(arguments.at(0, "NAME")), "from": .object(from)]
+      if let key = arguments.one("key") { params["key"] = .string(key) }
+      show(try client.call("template.create", .object(params)))
     case "list": show(try client.call("template.list"))
     case "delete": show(try client.call("template.delete", ["name": .string(arguments.at(0, "NAME"))]))
     default: fail("mp: unknown command template \(verb)\n\(usage)", code: 2)

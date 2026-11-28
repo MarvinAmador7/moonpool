@@ -106,12 +106,18 @@ public struct TemplateInfo: Codable, Sendable, Equatable {
   public var diskBytes: UInt64
   /// Where it came from: `disk:<path>` or `vm:<id>`.
   public var source: String
+  /// The caller's name for what went into the template (a hash of the lockfile and toolchain versions, say).
+  /// `template.create` with a key that a template already has returns that template instead of making one.
+  public var key: String?
+  /// Bytes of the disk image that no clone shares, from APFS. Filled when templates are listed; not stored.
+  public var diskPrivateBytes: UInt64?
 
-  public init(name: String, createdAt: Date, diskBytes: UInt64, source: String) {
+  public init(name: String, createdAt: Date, diskBytes: UInt64, source: String, key: String? = nil) {
     self.name = name
     self.createdAt = createdAt
     self.diskBytes = diskBytes
     self.source = source
+    self.key = key
   }
 }
 
@@ -142,6 +148,9 @@ public struct VMStats: Codable, Sendable, Equatable {
   /// Blocks the disk image occupies on the host volume (shared clone blocks are counted in every clone).
   public var diskAllocatedBytes: UInt64
   public var diskLogicalBytes: UInt64
+  /// Bytes of the disk image that the template and other clones don't share, from APFS: what this VM adds
+  /// to the volume. `nil` when the volume doesn't report it.
+  public var diskPrivateBytes: UInt64?
   /// Size of the saved machine state, while parked with memory.
   public var stateBytes: UInt64?
   /// What the agent reported, as it sent it. Guest data: treat as untrusted.
@@ -497,10 +506,13 @@ public enum SocketWire {
     }
     public var name: String
     public var from: Source
+    /// Content key. When a template already has it, that template is returned and nothing is built.
+    public var key: String?
     public var idemKey: String?
-    public init(name: String, from: Source, idemKey: String? = nil) {
+    public init(name: String, from: Source, key: String? = nil, idemKey: String? = nil) {
       self.name = name
       self.from = from
+      self.key = key
       self.idemKey = idemKey
     }
   }

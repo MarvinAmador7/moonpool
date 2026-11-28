@@ -7,6 +7,8 @@ import Foundation
 public actor Moonpool {
   let context: PoolContext
   public nonisolated let home: URL
+  /// Templates being built, by content key, so callers that ask for the same key while one is built wait for it.
+  private var templateBuilds: [String: Task<TemplateInfo, any Error>] = [:]
 
   /// - Parameter home: the store's directory, `~/.moonpool` by default. It must be on APFS.
   ///
@@ -54,7 +56,27 @@ public actor Moonpool {
   // MARK: Templates
 
   @discardableResult
-  public func createTemplate(_ name: String, from source: TemplateSource, idemKey: String? = nil) async throws -> TemplateInfo {
+  public func createTemplate(_ name: String, from source: TemplateSource, key: String? = nil, idemKey: String? = nil) async throws -> TemplateInfo {
+    try await ensureTemplate(name, from: source, key: key, idemKey: idemKey).template
+  }
+
+  /// With a `key`: the template already built from the same content is returned (`created` false, and its
+  /// name may differ from `name`), so identical setups are built once. The actor serializes callers, so two
+  /// agents asking for the same key get one template.
+  public func ensureTemplate(
+    _ name: String, from source: TemplateSource, key: String? = nil, idemKey: String? = nil
+  ) async throws -> (template: TemplateInfo, created: Bool) {
+    guard let key else { return (try await createNewTemplate(name, from: source, key: nil, idemKey: idemKey), true) }
+    try Store.validateTemplateKey(key)
+    if let existing = context.store.template(key: key) { return (existing, false) }
+    if let building = templateBuilds[key] { return (try await building.value, false) }
+    let build = Task { try await self.createNewTemplate(name, from: source, key: key, idemKey: idemKey) }
+    templateBuilds[key] = build
+    defer { templateBuilds[key] = nil }
+    return (try await build.value, true)
+  }
+
+  private func createNewTemplate(_ name: String, from source: TemplateSource, key: String?, idemKey: String?) async throws -> TemplateInfo {
     let store = context.store
     if let idemKey {
       try Store.validateIdemKey(idemKey)
@@ -62,20 +84,20 @@ public actor Moonpool {
         return existing
       }
     }
-    let created = try await makeTemplate(name, from: source)
+    let created = try await makeTemplate(name, from: source, key: key)
     if let idemKey { try store.recordIdem(key: idemKey, method: "template.create", target: name) }
     return created
   }
 
-  private func makeTemplate(_ name: String, from source: TemplateSource) async throws -> TemplateInfo {
+  private func makeTemplate(_ name: String, from source: TemplateSource, key: String?) async throws -> TemplateInfo {
     let store = context.store
     switch source {
     case .disk(let url):
-      return try store.createTemplate(name, disk: url, sourceLabel: "disk:\(url.path)")
+      return try store.createTemplate(name, disk: url, sourceLabel: "disk:\(url.path)", key: key)
     case .vm(let id):
       try Store.validateName(name, what: "template")
       return try await vm(id).withQuiescedDisk("make a template from") { disk in
-        try store.createTemplate(name, disk: disk, sourceLabel: "vm:\(id)")
+        try store.createTemplate(name, disk: disk, sourceLabel: "vm:\(id)", key: key)
       }
     case .ociLayout, .ociRef:
       throw MoonpoolError(

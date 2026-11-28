@@ -55,4 +55,17 @@ enum HostProcess {
     guard stat(url.path, &info) == 0 else { return nil }
     return (UInt64(info.st_size), UInt64(info.st_blocks) * 512)
   }
+
+  /// Bytes of a file that no other file shares (APFS clones share blocks until one side writes).
+  /// `st_blocks` counts shared blocks in every clone; this is what deleting the file would free.
+  static func privateBytes(_ url: URL) -> UInt64? {
+    var list = attrlist()
+    list.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+    list.forkattr = attrgroup_t(ATTR_CMNEXT_PRIVATESIZE)
+    // The reply is a 4-byte length followed by an off_t, unaligned.
+    var buffer = [UInt8](repeating: 0, count: 16)
+    guard getattrlist(url.path, &list, &buffer, buffer.count, UInt32(FSOPT_ATTR_CMN_EXTENDED)) == 0 else { return nil }
+    let size = buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4, as: Int64.self) }
+    return size >= 0 ? UInt64(size) : nil
+  }
 }

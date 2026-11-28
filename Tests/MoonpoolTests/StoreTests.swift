@@ -48,6 +48,46 @@ import Virtualization
     #expect(disk.prefix(18) == Data("moonpool test disk".utf8))
   }
 
+  @Test func `a content key returns the template already built from it`() async throws {
+    let sandbox = try await Sandbox()
+    let seed = sandbox.home.appendingPathComponent("seed.img")
+    let first = try await sandbox.pool.ensureTemplate("deps-a", from: .disk(seed), key: "sha256:abc")
+    #expect(first.created && first.template.key == "sha256:abc")
+    // The same content under another name: nothing is built, and the caller learns the name to use.
+    let second = try await sandbox.pool.ensureTemplate("deps-b", from: .disk(seed), key: "sha256:abc")
+    #expect(!second.created && second.template.name == "deps-a")
+    #expect(await sandbox.pool.templates().map(\.name) == ["base", "deps-a"])
+    // Callers that race on one key get one template.
+    async let left = sandbox.pool.ensureTemplate("race-1", from: .disk(seed), key: "sha256:def")
+    async let right = sandbox.pool.ensureTemplate("race-2", from: .disk(seed), key: "sha256:def")
+    let (a, b) = try await (left, right)
+    #expect(a.template.name == b.template.name && [a.created, b.created].filter { $0 }.count == 1)
+    let other = try await sandbox.pool.ensureTemplate("deps-c", from: .disk(seed), key: "sha256:other")
+    #expect(other.created && other.template.name == "deps-c")
+    await expectError(.invalid) { try await sandbox.pool.createTemplate("bad", from: .disk(seed), key: "has space") }
+    // The key survives a restart: it is in the template's meta.json.
+    let reopened = try Moonpool(home: sandbox.home, options: .init(), machineFactory: sandbox.hypervisor.factory, transport: { _ in sandbox.agent.transport })
+    #expect(try await !reopened.ensureTemplate("again", from: .disk(seed), key: "sha256:abc").created)
+  }
+
+  @Test func `a clone's private bytes are what it wrote`() async throws {
+    let sandbox = try await Sandbox()
+    // A template with real blocks in it: 4 MiB of data.
+    let image = sandbox.home.appendingPathComponent("data.img")
+    try Data(repeating: 3, count: 4 << 20).write(to: image)
+    try await sandbox.pool.createTemplate("data", from: .disk(image))
+    let vm = try await sandbox.pool.create(VMSpec(name: "writer", source: .template("data"), cpus: 1))
+    let before = try await vm.stats()
+    #expect(before.diskPrivateBytes == 0 && before.diskAllocatedBytes == 4 << 20)
+    let handle = try FileHandle(forWritingTo: sandbox.home.appendingPathComponent("vms/\(vm.id)/disk.img"))
+    try handle.write(contentsOf: Data(repeating: 7, count: 1 << 20))
+    try handle.synchronize()
+    try handle.close()
+    let after = try await vm.stats()
+    // `diskAllocatedBytes` still counts the blocks shared with the template; the private size is the write.
+    #expect(after.diskPrivateBytes == 1 << 20 && after.diskAllocatedBytes == 4 << 20)
+  }
+
   @Test func `templates are listed, unique and deletable`() async throws {
     let sandbox = try await Sandbox()
     #expect(await sandbox.pool.templates().map(\.name) == ["base"])

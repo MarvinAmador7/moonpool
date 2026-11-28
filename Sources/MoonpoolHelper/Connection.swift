@@ -241,8 +241,8 @@ struct Connection: Sendable {
       } else {
         throw WireError(.invalid, "template.create needs from.disk or from.vm")
       }
-      let info = try await pool.createTemplate(request.name, from: source, idemKey: request.idemKey)
-      return try object(["template": try JSONValue(encoding: info)], ms: Timing(helper: watch.ms))
+      let made = try await pool.ensureTemplate(request.name, from: source, key: request.key, idemKey: request.idemKey)
+      return try object(["template": try JSONValue(encoding: made.template), "created": .bool(made.created)], ms: Timing(helper: watch.ms))
 
     default:
       break

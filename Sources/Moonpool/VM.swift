@@ -879,6 +879,7 @@ public actor VM {
     _ = try record()
     let sizes = HostProcess.fileSizes(store.disk(id.rawValue))
     var stats = VMStats(state: state, diskAllocatedBytes: sizes?.allocated ?? 0, diskLogicalBytes: sizes?.logical ?? 0)
+    stats.diskPrivateBytes = HostProcess.privateBytes(store.disk(id.rawValue))
     stats.stateBytes = HostProcess.fileSizes(store.stateFile(id.rawValue))?.logical
     stats.egress = egress.status
     if let machine, let pid = await machine.hostPid() {
