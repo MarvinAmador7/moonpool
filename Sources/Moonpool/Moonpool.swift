@@ -45,6 +45,12 @@ public actor Moonpool {
   /// State changes of every VM, from now on.
   public nonisolated func events() -> AsyncStream<VMEvent> { context.hub.subscribe() }
 
+  /// Requests the egress broker refused (`egress.denied`), from now on.
+  public nonisolated func egressEvents() -> AsyncStream<EgressEvent> { context.egress.hub.subscribe() }
+
+  /// The secrets the broker injects. Values go in; only names come out.
+  public nonisolated var secrets: SecretStore { context.egress.secrets }
+
   // MARK: Templates
 
   @discardableResult

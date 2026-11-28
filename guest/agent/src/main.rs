@@ -11,6 +11,8 @@ mod conn;
 #[cfg(target_os = "linux")]
 mod diff;
 #[cfg(target_os = "linux")]
+mod egress;
+#[cfg(target_os = "linux")]
 mod exec;
 #[cfg(target_os = "linux")]
 mod files;
@@ -44,7 +46,7 @@ pub fn log(msg: &str) {
 mod agent {
     use crate::conn::{Conn, Fail, R};
     use crate::files::{self, ROOT};
-    use crate::{cgroup, exec, log, patch, sys, ws};
+    use crate::{cgroup, egress, exec, log, patch, sys, ws};
     use moonpool_proto::frame::FrameType;
     use moonpool_proto::msg::{self, HandshakeParams, HelloParams, HelloResult, Request, PROTOCOL};
     use serde::de::DeserializeOwned;
@@ -228,6 +230,8 @@ mod agent {
         }
         boot();
         start_reaper();
+        // Before the control port answers, so the first exec can already use it.
+        egress::start();
         let listener = match listen() {
             Ok(l) => l,
             Err(e) => {

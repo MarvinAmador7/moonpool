@@ -6,6 +6,8 @@ struct VMRecord: Codable, Sendable, Equatable {
   /// The `/etc/machine-id` the agent is given in the handshake. A fork gets a new one.
   var guestMachineId: String
   var idemKey: String?
+  /// The VM's egress policy. It names secrets and never holds one. Absent: nothing leaves the guest.
+  var egress: EgressPolicy?
 }
 
 /// A kernel and initramfs under `<home>/kernel/<version>/`.
@@ -304,11 +306,8 @@ final class Store: Sendable {
     guard spec.memory.floor <= spec.memory.max else {
       throw MoonpoolError(.invalid, "memory.floorMb (\(spec.memory.floor.mib)) is above maxMb (\(spec.memory.max.mib))")
     }
-    guard spec.egress == .denyAll else {
-      throw MoonpoolError(
-        .unsupported, "egress rules are not supported yet: this build has no proxy",
-        hint: "create the VM with no egress rules; it has no network device")
-    }
+    // Refused here, before a disk is cloned for a policy that could not be used.
+    _ = try EgressCompiler.compile(spec.egress)
     guard spec.labels.count <= 64, spec.labels.allSatisfy({ $0.key.utf8.count <= 128 && $0.value.utf8.count <= 512 }) else {
       throw MoonpoolError(.invalid, "too many labels or a label is too long", hint: "at most 64 labels, keys up to 128 bytes, values up to 512")
     }
@@ -334,7 +333,8 @@ final class Store: Sendable {
       id: id, name: spec.name, state: .stopped, template: template, kernel: kernel.version, cpus: spec.cpus,
       memory: spec.memory, labels: spec.labels, createdAt: now,
       deleteAt: spec.deleteAfter.map { now.addingTimeInterval($0 / .seconds(1)) })
-    let record = VMRecord(info: info, guestMachineId: Self.newGuestMachineId(), idemKey: spec.idemKey)
+    let record = VMRecord(
+      info: info, guestMachineId: Self.newGuestMachineId(), idemKey: spec.idemKey, egress: spec.egress == .denyAll ? nil : spec.egress)
     state.withLock { state in
       state.ledger.vms[id] = record
       if let key = spec.idemKey { state.ledger.idem[key] = .init(method: "vm.create", target: id, at: now) }

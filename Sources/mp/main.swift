@@ -23,6 +23,19 @@ let usage = """
     vm fork VM [--count N]
     vm checkpoint VM NAME | vm rollback VM NAME | vm ttl VM SECONDS
     vm copy-in VM LOCAL GUEST [--mode OCTAL] | vm copy-out VM GUEST LOCAL
+    vm egress VM                            the VM's egress policy, its counters and its budget's use
+    vm egress VM (--rules FILE | --rule JSON... | --clear) [--max-requests N] [--max-bytes-out N]
+              [--max-bytes-in N]            replace the policy, live. FILE holds a JSON array of rules, or
+                                            {"rules": [...], "budget": {...}}. A rule:
+                                            {"name": "anthropic", "upstream": "https://api.anthropic.com",
+                                             "methods": ["POST"], "paths": ["/v1/messages"],
+                                             "inject": {"secret": "ANTHROPIC_API_KEY", "header": "x-api-key"}}
+                                            The guest then uses http://127.0.0.1:3128/anthropic/v1/messages
+
+    secret set NAME [--from-env VAR | --file PATH]
+                                            store a secret for the broker to inject; the value is read from
+                                            stdin unless an option names its source, never from the arguments
+    secret list | secret delete NAME        list shows names and dates, never values
 
     ws open VM PATH | ws begin VM WS NAME | ws commit VM WS | ws rollback VM WS [TO]
     ws diff VM WS | ws log VM WS | ws changed-since VM WS NAME | ws branch VM WS COUNT
@@ -177,7 +190,7 @@ func runExec(_ arguments: Arguments) throws -> Never {
 
 func vmCommand(_ words: [String]) throws {
   guard let verb = words.first else { fail(usage, code: 2) }
-  let arguments = Arguments(Array(words.dropFirst()), flags: ["boot", "stdin", "json", "keep-output"])
+  let arguments = Arguments(Array(words.dropFirst()), flags: ["boot", "stdin", "json", "keep-output", "clear"])
   switch verb {
   case "create":
     guard let template = arguments.one("template") else { fail("mp: vm create needs --template", code: 2) }
@@ -216,8 +229,79 @@ func vmCommand(_ words: [String]) throws {
     show(try client.copyIn(vm: try resolve(arguments.at(0, "VM")), file: arguments.at(1, "LOCAL"), to: arguments.at(2, "GUEST"), mode: mode))
   case "copy-out":
     show(try client.copyOut(vm: try resolve(arguments.at(0, "VM")), arguments.at(1, "GUEST"), to: arguments.at(2, "LOCAL")))
+  case "egress":
+    try egressCommand(arguments)
   default:
     fail("mp: unknown command vm \(verb)\n\(usage)", code: 2)
+  }
+}
+
+/// `mp vm egress`: show the policy, or replace it.
+func egressCommand(_ arguments: Arguments) throws {
+  let vm = try resolve(arguments.at(0, "VM"))
+  let changes = arguments.flags.contains("clear") || arguments.options["rules"] != nil || arguments.options["rule"] != nil
+  guard changes else {
+    show(try client.call("vm.stats", ["vm": .string(vm)])["stats"]?["egress"] ?? .null)
+    return
+  }
+  var rules: [JSONValue] = []
+  var budget: [String: JSONValue] = [:]
+  func parse(_ text: Data, _ what: String) -> JSONValue {
+    do { return try WireJSON.decode(JSONValue.self, from: text) } catch { fail("mp: \(what) is not JSON: \(error)", code: 2) }
+  }
+  for file in arguments.options["rules"] ?? [] {
+    guard let data = FileManager.default.contents(atPath: file) else { fail("mp: cannot read \(file)", code: 2) }
+    let value = parse(data, file)
+    if let list = value.arrayValue {
+      rules += list
+    } else if let list = value["rules"]?.arrayValue {
+      rules += list
+      if let given = value["budget"]?.objectValue { budget = given }
+    } else {
+      fail(#"mp: \#(file) must hold a JSON array of rules, or {"rules": [...], "budget": {...}}"#, code: 2)
+    }
+  }
+  for text in arguments.options["rule"] ?? [] { rules.append(parse(Data(text.utf8), "--rule")) }
+  if arguments.flags.contains("clear") { rules = [] }
+  for (option, key) in [("max-requests", "requests"), ("max-bytes-out", "bytesOut"), ("max-bytes-in", "bytesIn")] {
+    if let value = arguments.int(option) { budget[key] = .int(value) }
+  }
+  var params: [String: JSONValue] = ["vm": .string(vm), "rules": .array(rules)]
+  if !budget.isEmpty { params["budget"] = .object(budget) }
+  show(try client.call("vm.setEgress", .object(params)))
+}
+
+/// `mp secret`. A value never travels in the arguments, where `ps` would show it.
+func secretCommand(_ words: [String]) throws {
+  guard let verb = words.first else { fail(usage, code: 2) }
+  let arguments = Arguments(Array(words.dropFirst()))
+  switch verb {
+  case "set":
+    let name = arguments.at(0, "NAME")
+    guard arguments.positional.count == 1 else {
+      fail("mp: secret set takes the name only; the value comes from stdin, --from-env VAR or --file PATH", code: 2)
+    }
+    var value: String
+    if let variable = arguments.one("from-env") {
+      guard let found = ProcessInfo.processInfo.environment[variable] else { fail("mp: the environment has no \(variable)", code: 2) }
+      value = found
+    } else {
+      let data: Data
+      if let file = arguments.one("file") {
+        guard let contents = FileManager.default.contents(atPath: file) else { fail("mp: cannot read \(file)", code: 2) }
+        data = contents
+      } else {
+        data = FileHandle.standardInput.readDataToEndOfFile()
+      }
+      guard let text = String(data: data, encoding: .utf8) else { fail("mp: the value is not UTF-8 text", code: 2) }
+      value = text
+    }
+    // The newline that echo, a here-string or an editor adds is not part of the secret.
+    if value.hasSuffix("\r\n") { value.removeLast() } else if value.hasSuffix("\n") { value.removeLast() }
+    show(try client.call("secret.set", ["name": .string(name), "value": .string(value)]))
+  case "list": show(try client.call("secret.list"))
+  case "delete": show(try client.call("secret.delete", ["name": .string(arguments.at(0, "NAME"))]))
+  default: fail("mp: unknown command secret \(verb)\n\(usage)", code: 2)
   }
 }
 
@@ -332,6 +416,8 @@ do {
     try vmCommand(words)
   case "ws":
     try wsCommand(words)
+  case "secret":
+    try secretCommand(words)
   default:
     fail("mp: unknown command \(command)\n\(usage)", code: 2)
   }

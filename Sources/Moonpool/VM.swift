@@ -26,6 +26,8 @@ final class PoolContext: Sendable {
   /// Tests replace the vsock transport with one that reaches a fake agent.
   let transportOverride: (@Sendable (VMInfo) -> GuestTransport)?
   let hub = EventHub()
+  /// The secrets, the audit log and the events of the egress broker.
+  let egress: EgressHost
   let outputs: OutputStore
   let vms = Locked<[String: VM]>([:])
   /// Held for as long as this pool lives.
@@ -34,6 +36,7 @@ final class PoolContext: Sendable {
   init(store: Store, options: MoonpoolOptions, machineFactory: @escaping MachineFactory, transportOverride: (@Sendable (VMInfo) -> GuestTransport)?, lock: HomeLock?) {
     self.lock = lock
     outputs = OutputStore(home: store.home, totalCap: options.outputStoreCap)
+    egress = EgressHost(home: store.home, options: options.egress)
     self.store = store
     self.options = options
     self.machineFactory = machineFactory
@@ -103,6 +106,8 @@ public actor VM {
   /// Set when the guest stops while a lifecycle call is in progress; that call decides what it means.
   private var stoppedDuringTransition: String?
   private var destroyed = false
+  /// The capability broker for this VM's guest (SPEC §5.2, rule 3).
+  private nonisolated let egress: VMEgress
 
   private var locked = false
   private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -111,6 +116,14 @@ public actor VM {
     id = VMID(record.info.id)
     self.context = context
     state = record.info.state
+    let counter = inflightCount
+    egress = VMEgress(vm: record.info.id, host: context.egress) {
+      counter.withLock { $0 += 1 }
+      return InflightToken { counter.withLock { $0 = max(0, $0 - 1) } }
+    }
+    // A policy in the ledger was valid when it was set. If it no longer compiles (a caFile is gone),
+    // the VM starts with no capability rather than with part of one.
+    if let policy = record.egress { _ = try? egress.setPolicy(policy) }
   }
 
   // MARK: Plumbing
@@ -180,7 +193,8 @@ public actor VM {
       consoleLogCap: options.consoleLogCap, machineIdentifier: identifier,
       onStop: { [weak self] reason in
         Task { await self?.machineStopped(reason: reason, epoch: epoch) }
-      })
+      },
+      onEgressConnection: { [egress] fd in egress.accept(fd: fd) })
   }
 
   private func makeAgent(_ record: VMRecord, kernel: KernelBundle, machine: any MachineBackend) -> any GuestAgent {
@@ -203,6 +217,7 @@ public actor VM {
     guard state == .running || state == .paused else { return }
     machine = nil
     agent = nil
+    egress.closeConnections()
     store.release(id.rawValue)
     setState(.stopped, reason: why)
   }
@@ -211,6 +226,8 @@ public actor VM {
     if let machine { try? await machine.stop() }
     machine = nil
     agent = nil
+    // The guest's ends are gone with the machine; a restored guest opens new connections.
+    egress.closeConnections()
     machineEpoch += 1
     stoppedDuringTransition = nil
   }
@@ -841,6 +858,21 @@ public actor VM {
     }
   }
 
+  // MARK: Egress
+
+  /// Replaces the VM's egress policy. Live: it applies to requests that start from now on, and it is kept
+  /// in the ledger. Returns warnings about rules that are valid and will refuse every request.
+  @discardableResult
+  public func setEgress(_ policy: EgressPolicy) throws -> [String] {
+    _ = try record()
+    let warnings = try egress.setPolicy(policy)
+    try store.update(id.rawValue) { $0.egress = policy == .denyAll ? nil : policy }
+    return warnings
+  }
+
+  /// The policy, the counters per capability and what was spent of the budget.
+  public nonisolated var egressStatus: EgressStatus { egress.status }
+
   // MARK: Stats
 
   public func stats() async throws -> VMStats {
@@ -848,6 +880,7 @@ public actor VM {
     let sizes = HostProcess.fileSizes(store.disk(id.rawValue))
     var stats = VMStats(state: state, diskAllocatedBytes: sizes?.allocated ?? 0, diskLogicalBytes: sizes?.logical ?? 0)
     stats.stateBytes = HostProcess.fileSizes(store.stateFile(id.rawValue))?.logical
+    stats.egress = egress.status
     if let machine, let pid = await machine.hostPid() {
       stats.hostFootprintBytes = HostProcess.physFootprint(pid: pid)
     }

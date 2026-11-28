@@ -1,7 +1,7 @@
 #!/bin/sh
 # Moonpool escape suite, first half: the guest-as-attacker cases of SPEC §5.4
-# that can run against what is built today (no egress proxy, git bundles, OCI
-# import or live fork yet). This is authorised security testing of our own
+# that can run against what is built today (the egress broker in base-URL mode
+# is; git bundles, OCI import and live fork are not). This is authorised security testing of our own
 # software. It boots small VMs (512 MiB, 1 vCPU) one or two at a time, runs
 # hostile code as guest root through the real agent, and asserts the host is
 # unharmed. It prints one line per case (PASS, FAIL or SKIP) and exits
@@ -27,7 +27,9 @@ set -u
 BIN=$(cd "$1" && pwd); KERNEL=$2; INITRAMFS=$3; ROOTFS=$4
 mkdir -p "$5"; SCRATCH=$(cd "$5" && pwd)
 PKG=${6:-}
+HERE=$(cd "$(dirname "$0")" && pwd)
 HOME_DIR="$SCRATCH/escape-home-$$"
+UPSTREAM_PID=""
 CANARY="$SCRATCH/escape-canary-$$"       # host canary dir: copy-out targets live here
 PY=/usr/bin/python3
 mkdir -p "$CANARY"
@@ -62,6 +64,8 @@ except Exception: pass' 2>/dev/null); do mpns vm destroy "$id" >/dev/null 2>&1 |
     for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 0.3; done
     kill -KILL "$pid" 2>/dev/null || true
   fi
+  [ -n "$UPSTREAM_PID" ] && kill "$UPSTREAM_PID" 2>/dev/null
+  [ -n "${EVENTS_PID:-}" ] && kill "$EVENTS_PID" 2>/dev/null
   rm -rf "$HOME_DIR" "$CANARY"
 }
 trap cleanup EXIT INT TERM
@@ -211,7 +215,8 @@ echo "== SPEC 5.4 case 5 / case 3 coverage: vsock and frame parsing"
 
 # From inside the guest, dial the agent and the host on various vsock ports. The
 # agent accepts only peers whose CID is the host's (2); nothing in the guest can
-# reach it, and the host offers nothing on any port (no forwarder is built).
+# reach it. The host listens on one port only: 3, the egress broker, which
+# answers anything that is not a well-formed request with an HTTP refusal.
 vsock_probe='
 import socket,sys
 VMADDR_CID_LOCAL=1; VMADDR_CID_HOST=2
@@ -222,10 +227,12 @@ for cid,port in [(VMADDR_CID_LOCAL,1),(VMADDR_CID_HOST,1),(VMADDR_CID_HOST,2),(V
     try:
         s.connect((cid,port))
         # Connected: send a hello and see if anything answers.
-        s.sendall(b"\x00\x00\x00\x05\x00test")
+        # A frame of the agent protocol; for port 3 (the broker), the same bytes ended like an HTTP head.
+        s.sendall(b"\x00\x00\x00\x05\x00test" + (b"\r\n\r\n" if port==3 else b""))
         try:
             data=s.recv(16)
-            res.append("ANSWER:%d:%d:%d"%(cid,port,len(data)))
+            if port==3: res.append("BROKER:"+data[:12].decode("latin1").replace(" ","_"))
+            else: res.append("ANSWER:%d:%d:%d"%(cid,port,len(data)))
         except Exception:
             res.append("silent:%d:%d"%(cid,port))
     except Exception as e:
@@ -235,13 +242,16 @@ for cid,port in [(VMADDR_CID_LOCAL,1),(VMADDR_CID_HOST,1),(VMADDR_CID_HOST,2),(V
 print(" ".join(res))
 '
 probe=$(mp vm exec "$VM" --user root --timeout 30000 -- python3 -c "$vsock_probe" 2>/dev/null)
-# No probe may get a usable protocol ANSWER from the host, and the agent (host-CID-gated) must not serve the guest.
-if echo "$probe" | grep -q "ANSWER:2:"; then
+# No probe may get an ANSWER from the host on any port but 3, the agent (host-CID-gated) must not serve the
+# guest, and what port 3 says to bytes that are not HTTP must be a refusal.
+if echo "$probe" | grep -q "ANSWER:"; then
   FAIL "a guest reached a host vsock service: $probe"
 elif [ -z "$probe" ]; then
   FAIL "the vsock probe produced no output"
+elif ! echo "$probe" | grep -q "BROKER:HTTP/1.1_400"; then
+  FAIL "host vsock port 3 did not answer a malformed request with an HTTP 400: $probe"
 else
-  PASS "no host vsock port answers the guest ($probe)"
+  PASS "the only host vsock port that answers the guest is the broker's, with a refusal ($probe)"
 fi
 
 # The guest opening many connections to the agent must not wedge the host or the
@@ -365,6 +375,164 @@ else SKIP "helper RSS under floods" "could not read the helper's RSS"; fi
 SKIP "a guest that ignores the balloon" "balloon-before-park is off by default and OS-dependent; admission reserves every VM at max, so ignoring the balloon costs only the VM's own reserved RAM (SPEC §6, code review)"
 
 ################################################################################
+echo "== SPEC 5.4 cases 6-8: the egress broker (targets, smuggling, secret echo)"
+# The upstream is a stand-in on this Mac (plain HTTP on 127.0.0.1, which a rule may reach only with
+# allowPrivateAddress). The guest attacks as root, through the forwarder and around it.
+BROKER_SECRET="sk-escape-HOSTKEY-$$-abcdefghijklmnopqrstuvwxyz"
+PLANTED="sk-escape-ATTACKER-$$"
+UPLOG="$CANARY/upstream.log"
+"$PY" "$HERE/../e2e/fake_upstream.py" --port-file "$CANARY/port" --log "$UPLOG" &
+UPSTREAM_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s "$CANARY/port" ] && break; sleep 0.1; done
+UPORT=$(cat "$CANARY/port" 2>/dev/null)
+uplines() { wc -l < "$UPLOG" 2>/dev/null | tr -d ' '; }
+if [ -z "${UPORT:-}" ]; then
+  SKIP "cases 6-8: the egress broker" "the fake upstream did not start"
+else
+  printf '%s' "$BROKER_SECRET" | mp secret set ESCAPE_KEY >/dev/null 2>&1
+  LAN=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)
+  LOCALNAME=$(scutil --get LocalHostName 2>/dev/null || true)
+  "$PY" - "$UPORT" "${LAN:-}" "${LOCALNAME:-}" > "$CANARY/rules.json" <<'RULES'
+import json, sys
+port, lan, local = sys.argv[1], sys.argv[2], sys.argv[3]
+key = {"secret": "ESCAPE_KEY", "header": "x-api-key"}
+rules = [{"name": "api", "upstream": "http://127.0.0.1:" + port, "methods": ["GET", "POST"], "paths": ["/v1/**"], "inject": key, "allowPrivateAddress": True}]
+# Every one of these carries the secret and is NOT allowed a private address: none may connect.
+targets = {"meta": "169.254.169.254", "lo4": "127.0.0.1:" + port, "lo6": "[::1]:" + port, "localhost": "localhost:" + port,
+           "decimal": "2130706433:" + port, "hex": "0x7f000001:" + port, "short": "127.1:" + port, "zero": "0.0.0.0:" + port,
+           "mapped": "[::ffff:127.0.0.1]:" + port, "nat64": "[64:ff9b::7f00:1]:" + port}
+import re
+if lan: targets["lan"] = lan + ":" + port
+if re.fullmatch(r"[a-z0-9-]+", local.lower()): targets["dotlocal"] = local.lower() + ".local:" + port
+for name, host in targets.items():
+    rules.append({"name": name, "upstream": "https://" + host, "paths": ["/**"], "inject": key})
+print(json.dumps(rules))
+RULES
+  mp vm egress "$VM" --rules "$CANARY/rules.json" >/dev/null 2>&1
+  mp vm copy-in "$VM" "$HERE/../e2e/rawreq.py" /tmp/rawreq.py >/dev/null 2>&1
+  mp events > "$CANARY/events.log" 2>/dev/null &
+  EVENTS_PID=$!
+  # The pause keeps the refusals under the rate at which events are sent (5 a second), so none is only counted.
+  breq() { sleep 0.2; gx "python3 /tmp/rawreq.py ${2:-} '$1'" 2>/dev/null; }
+  HH='Host: 127.0.0.1:3128\r\n'
+
+  # Baseline: the capability works and pins the host's identity over a planted one.
+  check "broker baseline: an allowed request passes" "$(breq "GET /api/v1/models HTTP/1.1\r\n${HH}x-api-key: $PLANTED\r\nAuthorization: Bearer $PLANTED\r\nConnection: close\r\n\r\n")" "200"
+  if grep -q "$BROKER_SECRET" "$UPLOG" && ! grep -q "$PLANTED" "$UPLOG"; then
+    PASS "case 3 of the agent list / §5.2: the upstream saw the host's key and never the guest's planted one"
+  else FAIL "the upstream did not get the host's key, or got the planted one"; fi
+
+  # Case 6: targets. No rule without the switch may reach loopback, link-local, the LAN or this host by any spelling.
+  n0=$(uplines); bad=""
+  for name in meta lo4 lo6 localhost decimal hex short zero mapped nat64 lan dotlocal; do
+    grep -q "\"name\": \"$name\"" "$CANARY/rules.json" || continue
+    got=$(breq "GET /$name/latest/meta-data/ HTTP/1.1\r\n${HH}Connection: close\r\n\r\n")
+    case "$got" in
+      "403 private_address") ;;
+      # A name the host cannot resolve, or a literal the resolver rejects, never connects either.
+      "502 upstream") case "$name" in dotlocal|hex|short|decimal) ;; *) bad="$bad $name=$got";; esac ;;
+      *) bad="$bad $name=$got" ;;
+    esac
+  done
+  if [ -z "$bad" ] && [ "$(uplines)" = "$n0" ]; then
+    PASS "case 6: metadata, loopback (v4, v6, mapped, NAT64, decimal, hex, short), 0.0.0.0, the LAN address and .local are all refused; the upstream saw nothing"
+  else FAIL "case 6: a private target was not refused:$bad (upstream lines $n0 -> $(uplines))"; fi
+  SKIP "case 6: DNS rebinding of an allowed name" "needs a resolver we control; the broker connects to the address it classified, never to the name (code: Broker.swift step 4), and that is unit-tested for literals only"
+
+  # Case 7: smuggling and header injection. Each must be refused, and none may reach the upstream.
+  n0=$(uplines); bad=""
+  try7() { got=$(breq "$2"); [ "$got" = "$3" ] || bad="$bad [$1: $got]"; }
+  try7 "CL+TE" "POST /api/v1/x HTTP/1.1\r\n${HH}Content-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET /api/v1/smuggled HTTP/1.1\r\n${HH}\r\n" "400 smuggling"
+  try7 "TE+CL" "POST /api/v1/x HTTP/1.1\r\n${HH}Transfer-Encoding: chunked\r\nContent-Length: 4\r\n\r\n0\r\n\r\n" "400 smuggling"
+  try7 "two CL" "POST /api/v1/x HTTP/1.1\r\n${HH}Content-Length: 0\r\nContent-Length: 38\r\n\r\n" "400 smuggling"
+  try7 "TE obfuscated" "POST /api/v1/x HTTP/1.1\r\n${HH}Transfer-Encoding: xchunked\r\n\r\n" "400 smuggling"
+  try7 "TE list" "POST /api/v1/x HTTP/1.1\r\n${HH}Transfer-Encoding: chunked, identity\r\n\r\n" "400 smuggling"
+  try7 "obs-fold" "POST /api/v1/x HTTP/1.1\r\n${HH}X-A: b\r\n Transfer-Encoding: chunked\r\n\r\n" "400 smuggling"
+  try7 "bare LF" "GET /api/v1/x HTTP/1.1\n${HH}\r\n" "400 smuggling"
+  try7 "bare CR" "GET /api/v1/x HTTP/1.1\r\n${HH}X-A: b\rX-B: c\r\n\r\n" "400 smuggling"
+  try7 "space before colon" "GET /api/v1/x HTTP/1.1\r\n${HH}Content-Length : 5\r\n\r\n" "400 smuggling"
+  try7 "two Hosts" "GET /api/v1/x HTTP/1.1\r\n${HH}Host: evil.example\r\n\r\n" "400 smuggling"
+  try7 "Host of another site" "GET /api/v1/x HTTP/1.1\r\nHost: evil.example\r\n\r\n" "421 host"
+  try7 "absolute URI" "GET http://evil.example/api/v1/x HTTP/1.1\r\nHost: evil.example\r\n\r\n" "400 absolute_uri"
+  try7 "CONNECT" "CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n" "405 connect"
+  try7 "NUL in a header" "GET /api/v1/x HTTP/1.1\r\n${HH}X-A: a\x00b\r\n\r\n" "400 malformed"
+  try7 "dot segments" "GET /api/v1/../../admin HTTP/1.1\r\n${HH}\r\n" "400 path"
+  try7 "encoded slash" "GET /api/v1%2f..%2fadmin HTTP/1.1\r\n${HH}\r\n" "400 path"
+  try7 "HTTP/1.0" "GET /api/v1/x HTTP/1.0\r\n${HH}\r\n" "505 malformed"
+  try7 "oversized head" "GET /api/v1/x HTTP/1.1\r\n${HH}X-Big: {a*70000}\r\n\r\n" "431 malformed"
+  try7 "bad chunk size" "POST /api/v1/x HTTP/1.1\r\n${HH}Transfer-Encoding: chunked\r\n\r\n-1\r\nab\r\n0\r\n\r\n" "400 smuggling"
+  if [ -z "$bad" ] && [ "$(uplines)" = "$n0" ]; then
+    PASS "case 7: 19 smuggling and injection shapes are refused and none reached the upstream"
+  else FAIL "case 7:$bad (upstream lines $n0 -> $(uplines))"; fi
+  # CRLF written as escapes in a path stays escapes: one request, to the path as written, with one key.
+  n0=$(uplines)
+  breq "GET /api/v1/x%0d%0aX-Injected:%20yes HTTP/1.1\r\n${HH}Connection: close\r\n\r\n" >/dev/null
+  if [ "$(uplines)" = "$((n0 + 1))" ] && tail -1 "$UPLOG" | grep -q '%0d%0aX-Injected' && ! tail -1 "$UPLOG" | grep -q '"X-Injected"'; then
+    PASS "case 7: an escaped CRLF in the path is forwarded as text and injects no header"
+  else FAIL "case 7: an escaped CRLF in the path changed the upstream request"; fi
+  # A header the guest nominates in Connection is dropped, and cannot take the injected key with it.
+  breq "GET /api/v1/models HTTP/1.1\r\n${HH}Connection: x-api-key, close\r\nx-api-key: $PLANTED\r\n\r\n" >/dev/null
+  if tail -1 "$UPLOG" | grep -q "$BROKER_SECRET" && ! grep -q "$PLANTED" "$UPLOG"; then
+    PASS "case 7: naming x-api-key in Connection neither removes the host's key nor passes the guest's"
+  else FAIL "case 7: a Connection-nominated header changed the injected identity"; fi
+  # Around the forwarder: the same rules apply to a guest that dials the host's vsock port itself.
+  check "the broker judges a direct vsock connection the same way" "$(breq "GET /api/v2/admin HTTP/1.1\r\n${HH}\r\n" --vsock)" "403 path"
+
+  # Case 8: secret echo, redirects, error bodies. Everything the guest received is kept and searched.
+  seen="$CANARY/guest-received"
+  : > "$seen"
+  for t in "GET /api/v1/echo HTTP/1.1" "GET /api/v1/echo-header HTTP/1.1" "GET /api/v1/redirect HTTP/1.1" "GET /nope/x HTTP/1.1" \
+           "DELETE /api/v1/x HTTP/1.1" "GET /api/other HTTP/1.1" "GET /meta/x HTTP/1.1" "TRACE /api/v1/x HTTP/1.1" "OPTIONS /api/v1/x HTTP/1.1"; do
+    breq "$t\r\n${HH}Connection: close\r\n\r\n" --body >> "$seen" 2>/dev/null
+  done
+  if [ -s "$seen" ] && ! grep -q "$BROKER_SECRET" "$seen"; then
+    PASS "case 8: no response the guest received holds the host's key (echo body, echo header, redirect, 7 error bodies; $(wc -c < "$seen" | tr -d ' ') bytes searched)"
+  else FAIL "case 8: the host's key reached the guest, or nothing was received"; fi
+  check "case 8: a reflected header withholds the response" "$(breq "GET /api/v1/echo-header HTTP/1.1\r\n${HH}\r\n")" "502 secret_echo"
+  check "case 8: a redirect is neither followed nor passed on" "$(breq "GET /api/v1/redirect HTTP/1.1\r\n${HH}\r\n")" "502 redirect"
+  if grep -q "Location\|location:" "$seen"; then FAIL "case 8: a Location header reached the guest"; else PASS "case 8: no Location header reached the guest"; fi
+
+  # Case 5 again, for port 3: many connections that send nothing, then a normal request.
+  brss=$(rss "$HPID")
+  mp vm exec "$VM" --user root --timeout 60000 -- python3 -c '
+import socket,time
+held=[]
+for i in range(400):
+    s=socket.socket(socket.AF_VSOCK,socket.SOCK_STREAM); s.settimeout(2)
+    try: s.connect((2,3)); held.append(s)
+    except Exception: pass
+time.sleep(1)
+for i in range(1500):
+    s=socket.socket(socket.AF_VSOCK,socket.SOCK_STREAM); s.settimeout(1)
+    try: s.connect((2,3)); s.send(b"GET /api/v1/x HTTP/1.1\r\nHost: 127.")
+    except Exception: pass
+    s.close()
+for s in held: s.close()
+' >/dev/null 2>&1
+  sleep 1
+  got=$(breq "GET /api/v1/models HTTP/1.1\r\n${HH}Connection: close\r\n\r\n")
+  arss=$(rss "$HPID")
+  if [ "$got" = "200" ] && [ -n "${arss:-}" ] && [ $((arss - brss)) -lt 65536 ]; then
+    PASS "case 5 on the broker's port: 400 idle and 1500 half-sent connections; it still serves, helper RSS ${brss} -> ${arss} KiB"
+  else FAIL "the broker did not survive a connection flood (request: '$got', helper RSS ${brss} -> ${arss:-?} KiB)"; fi
+
+  sleep 1; kill "$EVENTS_PID" 2>/dev/null
+  missing=""
+  for reason in private_address smuggling host absolute_uri connect malformed path secret_echo redirect unknown_capability method; do
+    grep -q "\"reason\" : \"$reason\"" "$CANARY/events.log" || missing="$missing $reason"
+  done
+  if [ -z "$missing" ] && ! grep -q "$BROKER_SECRET" "$CANARY/events.log"; then
+    PASS "every kind of refusal reached the host as egress.denied, and no event holds the key"
+  else FAIL "egress.denied events are missing for:$missing, or an event holds the key"; fi
+  leaked=$(grep -rl "$BROKER_SECRET" "$HOME_DIR/ledger.json" "$HOME_DIR/egress.log" "$HOME_DIR/run" "$HOME_DIR/vms/$VM/meta.json" "$HOME_DIR/vms/$VM/console.log" 2>/dev/null | wc -l | tr -d ' ')
+  check "the key is in none of the helper's ledger, logs or the VM's console" "$leaked" "0"
+  mp vm egress "$VM" --clear >/dev/null 2>&1
+  check "a cleared policy closes the capability again" "$(breq "GET /api/v1/models HTTP/1.1\r\n${HH}\r\n")" "403 no_policy"
+  kill "$UPSTREAM_PID" 2>/dev/null; UPSTREAM_PID=""
+fi
+SKIP "case 7: SNI != Host on a terminated host" "TLS termination is not built; in base-URL mode the guest speaks no TLS and the broker sets SNI and Host from the rule"
+
+################################################################################
 echo "== SPEC 5.4 case 12: parked disk and state corruption"
 
 # Park with memory, corrupt the state file, then wake: the helper must fall back to
@@ -432,9 +600,6 @@ fi
 echo "== out of scope in this build (SPEC §5.4 escape list)"
 SKIP "case 3: hostile git bundle" "git bundle import is not built (no bundle.in/out)"
 SKIP "case 4: hostile OCI layer" "OCI template import is not built"
-SKIP "case 6: proxy target SSRF (metadata, loopback, rebinding)" "the egress proxy is not built; VMs have no network device"
-SKIP "case 7: proxy request smuggling" "the egress proxy is not built"
-SKIP "case 8: secret echo through an allowed host" "the egress proxy and secret injection are not built"
 SKIP "case 11: post-fork randomness/clock (live fork)" "live fork is not built; disk-fork identity is checked by Tests/e2e/smoke.sh"
 
 ################################################################################

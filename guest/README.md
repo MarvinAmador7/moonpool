@@ -105,10 +105,22 @@ What overlayfs leaves undefined: a process that writes through an old working di
 
 `index=on` is used in one place, a probe mount that is never attached: it is how the agent asks the kernel whether a layer is still some overlay's upper. When it is, the kernel logs `upperdir is in-use` on the console; that line is the probe answering, not a fault.
 
+## Egress forwarder
+
+The guest has no network device. The agent brings `lo` up and listens on `127.0.0.1:3128`; every TCP
+connection there is relayed, byte for byte, to the helper's broker on host vsock port 3 (`agent/src/egress.rs`).
+Execs share the agent's network namespace, so any exec, as any user, reaches it. A tool is pointed at it
+with a base URL: `ANTHROPIC_BASE_URL=http://127.0.0.1:3128/anthropic`, where the first path segment names a
+capability of the VM's egress policy (SPEC §5.1, mode 1).
+
+The forwarder parses nothing and decides nothing. The policy, the credentials and the limits are in the
+helper; a guest that replaces the forwarder or dials vsock port 3 itself reaches the same broker and the
+same rules. At most 128 relays run at once. The listening socket survives a park and a wake; a connection
+that was open does not (its vsock end is reset), and the client opens a new one.
+
 ## Not built yet
 
 - §4.4 steps 4 and 5: restore hooks (`/etc/moonpool/restore.d`) and notifying processes of a new generation.
-- The loopback egress proxy (`127.0.0.1:3128` to vsock port 3).
 - `vm.output` paging: the agent streams output and counts it; keeping the full streams is the helper's job.
 - Limits: there are no per-exec memory or pid limits, and `ws.branch`'s `cpusEach` is not implemented.
 - Flattening on commit moves files with `rename`; a commit of a very large transaction is O(entries) and holds every exec frozen for that long.

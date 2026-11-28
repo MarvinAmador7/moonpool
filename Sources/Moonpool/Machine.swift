@@ -15,6 +15,9 @@ package struct MachineConfig: Sendable {
   package var machineIdentifier: Data?
   /// Called when the guest stops by itself or the machine fails. The argument is the error, if any.
   package var onStop: @Sendable (String?) -> Void
+  /// Called with a descriptor the callee owns each time the guest connects to the host's egress port
+  /// (vsock port 3). `nil` leaves the port closed.
+  package var onEgressConnection: (@Sendable (Int32) -> Void)?
 }
 
 /// What the lifecycle code needs from a hypervisor. `VZMachine` is the real one; tests supply a fake so the
@@ -155,8 +158,12 @@ final class ConsoleLog: @unchecked Sendable {
 
 /// One Virtualization.framework machine. Every call into the framework is made on the main actor.
 @MainActor
-final class VZMachine: NSObject, MachineBackend, VZVirtualMachineDelegate {
+final class VZMachine: NSObject, MachineBackend, VZVirtualMachineDelegate, VZVirtioSocketListenerDelegate {
   private let machine: VZVirtualMachine
+  private let egressListener = VZVirtioSocketListener()
+  private let onEgressConnection: (@Sendable (Int32) -> Void)?
+  /// Connections the framework has just handed over, until their original descriptors are closed.
+  private var accepted: [VZVirtioSocketConnection] = []
   nonisolated let machineIdentifier: Data
   private let onStop: @Sendable (String?) -> Void
   private let console: ConsoleLog
@@ -180,8 +187,15 @@ final class VZMachine: NSObject, MachineBackend, VZVirtualMachineDelegate {
     machineIdentifier = identifier
     onStop = config.onStop
     diskPath = config.disk.path
+    onEgressConnection = config.onEgressConnection
     super.init()
     machine.delegate = self
+    // The listener belongs to this machine object, so a wake (a new object) installs it again. It is
+    // the one port the host listens on; the guest dials it, the host never dials the guest for egress.
+    if onEgressConnection != nil, let device = machine.socketDevices.first as? VZVirtioSocketDevice {
+      egressListener.delegate = self
+      device.setSocketListener(egressListener, forPort: GuestWire.egressPort)
+    }
   }
 
   /// Virtualization.framework errors, with the one people hit first explained.
@@ -256,6 +270,33 @@ final class VZMachine: NSObject, MachineBackend, VZVirtualMachineDelegate {
     let pid = HostProcess.virtualMachineProcess(holding: diskPath)
     cachedPid.withLock { $0 = pid }
     return pid
+  }
+
+  // MARK: VZVirtioSocketListenerDelegate
+
+  nonisolated func listener(
+    _ listener: VZVirtioSocketListener, shouldAcceptNewConnection connection: VZVirtioSocketConnection, from socketDevice: VZVirtioSocketDevice
+  ) -> Bool {
+    // The framework calls its delegates on the machine's queue, which is the main queue.
+    nonisolated(unsafe) let connection = connection
+    return MainActor.assumeIsolated {
+      guard let onEgressConnection else { return false }
+      // The connection object closes its descriptor when released. Keep a duplicate that we own, and
+      // close the original once the framework has finished accepting, so ours is the only one left and
+      // closing it is what the guest sees.
+      let fd = dup(connection.fileDescriptor)
+      guard fd >= 0 else { return false }
+      UnixSocket.setCloseOnExec(fd)
+      accepted.append(connection)
+      DispatchQueue.main.async { [weak self] in self?.closeAccepted() }
+      onEgressConnection(fd)
+      return true
+    }
+  }
+
+  private func closeAccepted() {
+    for connection in accepted { connection.close() }
+    accepted.removeAll()
   }
 
   // MARK: VZVirtualMachineDelegate

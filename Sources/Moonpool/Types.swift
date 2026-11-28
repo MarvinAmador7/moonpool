@@ -24,26 +24,6 @@ public struct VMID: Sendable, Hashable, RawRepresentable, CustomStringConvertibl
   }
 }
 
-/// The egress policy. This build has no proxy, so the only policy is "nothing leaves the guest":
-/// the VM has no network device at all.
-public struct EgressPolicy: Sendable, Equatable {
-  public var rules: [HostRule]
-  public init(rules: [HostRule] = []) { self.rules = rules }
-  public static let denyAll = EgressPolicy()
-}
-
-public struct HostRule: Sendable, Equatable {
-  public enum Mode: Sendable, Equatable { case tunnel }
-  public var host: String
-  public var ports: [Int]
-  public var mode: Mode
-  public init(host: String, ports: [Int] = [443], mode: Mode = .tunnel) {
-    self.host = host
-    self.ports = ports
-    self.mode = mode
-  }
-}
-
 public struct VMSpec: Sendable {
   public enum Source: Sendable, Equatable {
     case template(String)
@@ -184,6 +164,8 @@ public struct MoonpoolOptions: Sendable {
   public var verifyGrace: Duration = .seconds(5)
   /// The most `<home>/outputs` may hold. The oldest output is deleted first.
   public var outputStoreCap: UInt64 = 2 << 30
+  /// Limits and timeouts of the egress broker.
+  public var egress = EgressOptions()
 
   public init() {}
 }

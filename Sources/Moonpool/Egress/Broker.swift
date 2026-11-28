@@ -1,0 +1,700 @@
+import Foundation
+
+/// Limits and timeouts of the broker. The defaults suit a model API: answers that take minutes and
+/// stream, uploads of many megabytes.
+public struct EgressOptions: Sendable {
+  /// Guest connections one VM may hold open. One more is closed at once.
+  public var maxConnections = 64
+  /// How long a guest has to send a complete request head once it started one.
+  public var headTimeout: Duration = .seconds(30)
+  /// How long an idle keep-alive connection is kept.
+  public var idleTimeout: Duration = .seconds(90)
+  /// How long the guest may send or read nothing in the middle of a body.
+  public var guestStallTimeout: Duration = .seconds(120)
+  public var connectTimeout: Duration = .seconds(15)
+  /// How long an upstream may send nothing, before its answer and inside it.
+  public var upstreamStallTimeout: Duration = .seconds(600)
+  /// `<home>/egress.log` is rotated once (to `egress.log.1`) at this size.
+  public var auditLogCap: UInt64 = 64 << 20
+
+  public init() {}
+}
+
+/// Fans `egress.denied` out to whoever subscribed.
+final class EgressEventHub: Sendable {
+  private let subscribers = Locked<[UUID: AsyncStream<EgressEvent>.Continuation]>([:])
+
+  func subscribe() -> AsyncStream<EgressEvent> {
+    let id = UUID()
+    let (stream, continuation) = AsyncStream.makeStream(of: EgressEvent.self, bufferingPolicy: .bufferingNewest(1024))
+    subscribers.withLock { $0[id] = continuation }
+    continuation.onTermination = { [subscribers] _ in subscribers.withLock { $0[id] = nil } }
+    return stream
+  }
+
+  func emit(_ event: EgressEvent) {
+    let targets = subscribers.withLock { Array($0.values) }
+    for target in targets { target.yield(event) }
+  }
+}
+
+/// What every VM's broker shares: the secrets, the audit log and the event stream.
+final class EgressHost: Sendable {
+  let secrets: SecretStore
+  let audit: EgressAudit
+  let hub = EgressEventHub()
+  let options: EgressOptions
+
+  init(home: URL, options: EgressOptions) {
+    secrets = SecretStore(home: home)
+    audit = EgressAudit(home: home, cap: options.auditLogCap)
+    self.options = options
+  }
+}
+
+/// The capability broker of one VM (SPEC §5.2, rule 3). It owns the VM's policy and counters and serves
+/// the connections the guest's forwarder opens to vsock port 3.
+///
+/// The policy lives here, on the host. Nothing in the guest holds control state: a guest that rewrites its
+/// own forwarder gains nothing, because every byte it sends is parsed here as hostile input.
+final class VMEgress: Sendable {
+  private struct State {
+    var compiled = CompiledPolicy()
+    var counters: [String: EgressCounters] = [:]
+    var deniedOther: UInt64 = 0
+    var used = EgressBudget(requests: 0, bytesOut: 0, bytesIn: 0)
+    var connections: [ObjectIdentifier: GuestSocket] = [:]
+    var denials: UInt64 = 0
+    // Events are limited to a burst of 20 and 5 a second per VM; the rest are counted.
+    var eventTokens = 20.0
+    var eventClock = DispatchTime.now().uptimeNanoseconds
+    var suppressed: UInt64 = 0
+  }
+
+  let vm: String
+  let host: EgressHost
+  private let state = Locked(State())
+  /// Counts a request against the VM while it is in flight, so a park cannot cut it (SPEC §4.1).
+  private let takeToken: @Sendable () -> InflightToken
+
+  init(vm: String, host: EgressHost, takeToken: @escaping @Sendable () -> InflightToken) {
+    self.vm = vm
+    self.host = host
+    self.takeToken = takeToken
+  }
+
+  // MARK: Policy
+
+  /// Replaces the policy. It applies to requests that start from now on; one in flight finishes under the
+  /// rule it started with. The budget's use starts again from zero.
+  @discardableResult
+  func setPolicy(_ policy: EgressPolicy) throws -> [String] {
+    let compiled = try EgressCompiler.compile(policy)
+    state.withLock { state in
+      state.compiled = compiled
+      state.used = EgressBudget(requests: 0, bytesOut: 0, bytesIn: 0)
+    }
+    return compiled.warnings
+  }
+
+  var policy: CompiledPolicy { state.withLock { $0.compiled } }
+
+  var status: EgressStatus {
+    state.withLock { state in
+      EgressStatus(
+        policy: state.compiled.policy,
+        capabilities: state.compiled.names.map { state.counters[$0] ?? EgressCounters(name: $0) },
+        deniedOther: state.deniedOther, used: state.used, connections: state.connections.count)
+    }
+  }
+
+  // MARK: Counters and budget
+
+  /// Why the budget allows no further request, or `nil`.
+  func budgetExhausted() -> String? {
+    state.withLock { state in
+      guard let budget = state.compiled.policy.budget else { return nil }
+      if let limit = budget.requests, (state.used.requests ?? 0) >= limit { return "its \(limit) requests" }
+      if let limit = budget.bytesOut, (state.used.bytesOut ?? 0) >= limit { return "its \(limit) bytes of upload" }
+      if let limit = budget.bytesIn, (state.used.bytesIn ?? 0) >= limit { return "its \(limit) bytes of download" }
+      return nil
+    }
+  }
+
+  func countRequest(_ capability: String) {
+    state.withLock { state in
+      state.counters[capability, default: EgressCounters(name: capability)].requests += 1
+      state.used.requests = (state.used.requests ?? 0) + 1
+    }
+  }
+
+  /// Adds to the counters. False when the VM's byte budget is now spent.
+  func spend(_ capability: String, out: UInt64 = 0, in received: UInt64 = 0) -> Bool {
+    state.withLock { state in
+      state.counters[capability, default: EgressCounters(name: capability)].bytesOut += out
+      state.counters[capability, default: EgressCounters(name: capability)].bytesIn += received
+      state.used.bytesOut = (state.used.bytesOut ?? 0) + out
+      state.used.bytesIn = (state.used.bytesIn ?? 0) + received
+      guard let budget = state.compiled.policy.budget else { return true }
+      if let limit = budget.bytesOut, state.used.bytesOut! > limit { return false }
+      if let limit = budget.bytesIn, state.used.bytesIn! > limit { return false }
+      return true
+    }
+  }
+
+  /// Records a refusal and tells the host, unless this VM's events are coming too fast.
+  func denied(capability: String?, known: Bool, reason: String, method: String?, path: String?, message: String) {
+    let event = state.withLock { state -> EgressEvent? in
+      state.denials += 1
+      if known, let capability { state.counters[capability, default: EgressCounters(name: capability)].denied += 1 } else { state.deniedOther += 1 }
+      let now = DispatchTime.now().uptimeNanoseconds
+      state.eventTokens = min(20, state.eventTokens + Double(now - state.eventClock) / 1e9 * 5)
+      state.eventClock = now
+      guard state.eventTokens >= 1 else {
+        state.suppressed += 1
+        return nil
+      }
+      state.eventTokens -= 1
+      defer { state.suppressed = 0 }
+      return EgressEvent(
+        vm: vm, capability: capability.map { String($0.prefix(64)) }, reason: reason, method: method.map { String($0.prefix(16)) },
+        path: path.map { String($0.prefix(256)) }, message: String(message.prefix(600)), denials: state.denials,
+        suppressed: state.suppressed > 0 ? state.suppressed : nil)
+    }
+    if let event { host.hub.emit(event) }
+  }
+
+  // MARK: Connections
+
+  /// Takes a connection the guest opened to vsock port 3. Owns `fd` from here on.
+  func accept(fd: Int32) {
+    let socket = GuestSocket(fd: fd)
+    let admitted = state.withLock { state -> Bool in
+      guard state.connections.count < host.options.maxConnections else { return false }
+      state.connections[ObjectIdentifier(socket)] = socket
+      return true
+    }
+    guard admitted else {
+      socket.close()
+      return
+    }
+    let thread = Thread { [self] in
+      EgressConnection(egress: self, socket: socket).run()
+      // The place is free before the guest can see the close and open another.
+      state.withLock { $0.connections[ObjectIdentifier(socket)] = nil }
+      socket.close()
+    }
+    thread.name = "moonpool.egress.\(vm)"
+    thread.stackSize = 512 * 1024
+    thread.start()
+  }
+
+  /// Drops every guest connection, when the machine stops or is parked.
+  func closeConnections() {
+    let open = state.withLock { Array($0.connections.values) }
+    for socket in open { socket.close() }
+  }
+
+  func beginRequest() -> InflightToken { takeToken() }
+}
+
+/// One guest connection: requests in sequence, each answered before the next is read.
+final class EgressConnection {
+  private let egress: VMEgress
+  private let socket: GuestSocket
+  private let source: BufferedSource
+  private let options: EgressOptions
+  /// Held while a request is in flight. It is let go just before the last bytes of the answer are written:
+  /// a caller that sees its guest finish a request and parks at once must not find that request counted.
+  private var token: InflightToken?
+
+  init(egress: VMEgress, socket: GuestSocket) {
+    self.egress = egress
+    self.socket = socket
+    source = BufferedSource(socket)
+    options = egress.host.options
+  }
+
+  private func ms(_ duration: Duration) -> Int { Int(duration / .milliseconds(1)) }
+
+  func run() {
+    while true {
+      do {
+        guard try source.waitForData(timeoutMs: ms(options.idleTimeout)) else { return }
+      } catch {
+        return
+      }
+      token = egress.beginRequest()
+      let keep = serve()
+      token?.end()
+      if !keep { return }
+    }
+  }
+
+  // MARK: One request
+
+  /// What is known about the request so far, for the log, the counters and the event.
+  private struct Record {
+    var capability: String?
+    var known = false
+    var method: String?
+    var path: String?
+    var queryBytes: Int?
+    var upstream: String?
+    var bytesOut: UInt64 = 0
+    var bytesIn: UInt64 = 0
+    var status = 0
+    var reason: String?
+    /// The response's status line has gone to the guest; nothing else can be said to it.
+    var answered = false
+  }
+
+  /// How the body pump ended.
+  private enum PumpEnd { case done, refused(Refusal), stopped }
+
+  private func serve() -> Bool {
+    let watch = Stopwatch()
+    var record = Record()
+    var keep = false
+    do {
+      keep = try relay(&record)
+    } catch let refusal as Refusal {
+      if !record.answered { refuse(refusal, &record) }
+    } catch let stop as RelayStop {
+      switch stop {
+      case .guest(let what):
+        record.reason = "guest: \(what)"
+        record.status = record.status == 0 ? 499 : record.status
+      case .upstream(let what):
+        if !record.answered {
+          let name = record.capability ?? "?"
+          refuse(
+            Refusal(
+              status: 502, reason: "upstream", message: "the upstream of capability '\(name)' \(what)",
+              hint: "this is a failure between the host and the upstream, not a refusal; it may work if tried again", denied: false),
+            &record)
+        } else {
+          record.reason = "upstream: \(what)"
+        }
+      }
+    } catch {
+      record.reason = "internal"
+    }
+    egress.host.audit.append(
+      EgressAudit.Line(
+        at: Date(), vm: egress.vm, capability: record.capability.map { String($0.prefix(64)) }, method: record.method,
+        path: record.path.map { String($0.prefix(256)) }, queryBytes: record.queryBytes, status: record.status, reason: record.reason,
+        upstream: record.upstream, bytesOut: record.bytesOut, bytesIn: record.bytesIn, ms: watch.ms))
+    return keep
+  }
+
+  /// Writes a refusal to the guest, records it and, for a decision of the policy, raises the event.
+  private func refuse(_ refusal: Refusal, _ record: inout Record) {
+    record.status = refusal.status
+    record.reason = refusal.reason
+    if refusal.denied || refusal.reason == "secret_missing" {
+      egress.denied(
+        capability: record.capability, known: record.known, reason: refusal.reason, method: record.method, path: record.path,
+        message: refusal.message)
+    }
+    let word = refusal.denied ? "egress_denied" : "egress_error"
+    var text = "\(word): \(refusal.message)"
+    if let hint = refusal.hint { text += ". \(hint)" }
+    // One body that both the Anthropic and the OpenAI clients show to the model: each reads error.message.
+    let body: JSONValue = [
+      "type": "error",
+      "error": ["type": .string(word), "code": .string(refusal.reason), "message": .string(text)],
+    ]
+    let payload = (try? WireJSON.encode(body)) ?? Data("{}".utf8)
+    var head = "HTTP/1.1 \(refusal.status) \(Self.reasonPhrase(refusal.status))\r\n"
+    head += "content-type: application/json\r\ncontent-length: \(payload.count)\r\nconnection: close\r\n"
+    head += "x-moonpool-denied: \(refusal.reason)\r\n\r\n"
+    token?.end()
+    try? socket.write(Array(head.utf8) + Array(payload), timeoutMs: 5000)
+    socket.drain()
+  }
+
+  private static func reasonPhrase(_ status: Int) -> String {
+    switch status {
+    case 400: "Bad Request"
+    case 403: "Forbidden"
+    case 404: "Not Found"
+    case 405: "Method Not Allowed"
+    case 413: "Content Too Large"
+    case 417: "Expectation Failed"
+    case 421: "Misdirected Request"
+    case 431: "Request Header Fields Too Large"
+    case 502: "Bad Gateway"
+    case 503: "Service Unavailable"
+    case 505: "HTTP Version Not Supported"
+    default: "Error"
+    }
+  }
+
+  private func relay(_ record: inout Record) throws -> Bool {
+    // 1. The head, strictly.
+    guard let head = try source.readHead(limit: HTTPLimits.head, deadline: Deadline(ms: ms(options.headTimeout)), who: "guest") else {
+      throw Refusal(
+        status: 431, reason: "malformed", message: "the request head is larger than \(HTTPLimits.head) bytes",
+        hint: "send fewer or shorter headers")
+    }
+    let (first, headers) = try HTTPParse.head(head)
+    let (method, rawTarget) = try HTTPParse.requestLine(first)
+    record.method = method
+    let target = try RequestTarget.parse(rawTarget, method: method)
+    record.capability = target.capability
+    record.path = target.path
+    record.queryBytes = target.query?.utf8.count
+
+    // 2. The Host header names this proxy. The upstream is chosen by the capability, never by the guest.
+    let hosts = headers.filter { $0.lower == "host" }
+    guard hosts.count == 1 else { throw Refusal.smuggling(hosts.isEmpty ? "no Host header" : "more than one Host header") }
+    guard ["127.0.0.1:3128", "localhost:3128"].contains(hosts[0].value.lowercased()) else {
+      throw Refusal(
+        status: 421, reason: "host", message: "Host \(String(hosts[0].value.prefix(80)).debugDescription) is refused: the capability in the path decides the upstream, not the Host header",
+        hint: "request http://127.0.0.1:3128/<capability>/<path>")
+    }
+    let framing = try HTTPParse.requestFraming(headers)
+    let expects = headers.filter { $0.lower == "expect" }
+    guard expects.allSatisfy({ $0.value.lowercased() == "100-continue" }) else {
+      throw Refusal(status: 417, reason: "malformed", message: "the Expect header asks for something other than 100-continue", hint: nil)
+    }
+
+    // 3. The policy.
+    let policy = egress.policy
+    guard !policy.names.isEmpty else {
+      throw Refusal(
+        status: 403, reason: "no_policy", message: "this VM has no egress policy, so nothing outside it can be reached: no API, no registry, no name resolution",
+        hint: "Retrying or trying other addresses will not change that; ask the host to grant a capability (vm.setEgress)")
+    }
+    guard let rule = policy.rules[target.capability] else {
+      throw Refusal(
+        status: 404, reason: "unknown_capability",
+        message: "'\(target.capability.prefix(40))' is not a capability of this VM; its capabilities: \(policy.names.joined(separator: ", "))",
+        hint: "The first path segment after http://127.0.0.1:3128/ names the capability. Ask the host to add a rule for anything else (vm.setEgress)")
+    }
+    record.known = true
+    guard rule.methods.contains(method) else {
+      throw Refusal(
+        status: 403, reason: "method", message: "\(method) is not allowed on capability '\(rule.rule.name)'; allowed methods: \(rule.methods.joined(separator: ", "))",
+        hint: "Ask the host to extend the rule if the task needs it")
+    }
+    guard rule.paths.contains(where: { $0.matches(target.path) }) else {
+      throw Refusal(
+        status: 403, reason: "path",
+        message: "\(target.path.prefix(120)) is not an allowed path of capability '\(rule.rule.name)'; allowed: \(rule.rule.paths.prefix(16).joined(separator: ", "))",
+        hint: "Ask the host to extend the rule if the task needs it")
+    }
+    if let spent = egress.budgetExhausted() {
+      throw Refusal(
+        status: 403, reason: "budget", message: "this VM has used \(spent) of egress budget", hint: "The budget is set by the host; ask it for more (vm.setEgress)")
+    }
+    if case .length(let size) = framing, let limit = rule.rule.maxRequestBytes, size > limit {
+      throw Refusal(
+        status: 413, reason: "too_large", message: "a request body of \(size) bytes is above the \(limit) bytes capability '\(rule.rule.name)' allows",
+        hint: "Send less, or ask the host to raise maxRequestBytes")
+    }
+    var secret: [UInt8]?
+    if let inject = rule.rule.inject {
+      guard let value = egress.host.secrets.value(inject.secret) else {
+        throw Refusal(
+          status: 503, reason: "secret_missing", message: "capability '\(rule.rule.name)' needs the host's secret \(inject.secret), which is not set",
+          hint: "Only the host can set it (mp secret set \(inject.secret)); a key of your own would be removed", denied: false)
+      }
+      secret = value
+    }
+
+    // 4. The address: resolved here, checked, and then connected to as that exact address.
+    let addresses = try HostResolver.resolve(rule.host)
+    if !rule.allowPrivate {
+      let own = HostResolver.ownAddresses()
+      for address in addresses {
+        let why = address.nonPublicReason ?? (own.contains(address) ? "this host's own" : nil)
+        if let why {
+          throw Refusal(
+            status: 403, reason: "private_address",
+            message: "capability '\(rule.rule.name)' points at \(address), a \(why) address, and the broker connects to public addresses only",
+            hint: "The host can allow it for this rule with allowPrivateAddress")
+        }
+      }
+    }
+    var upstream: UpstreamConnection?
+    var lastError: any Error = RelayStop.upstream("has no address")
+    for address in addresses.prefix(3) {
+      let candidate = UpstreamConnection(
+        address: address, port: rule.port, tls: rule.tls ? .init(serverName: rule.host, anchors: rule.anchors) : nil)
+      do {
+        try candidate.start(timeoutMs: ms(options.connectTimeout))
+        upstream = candidate
+        break
+      } catch {
+        lastError = error
+      }
+    }
+    guard let upstream else { throw lastError }
+    defer { upstream.cancel() }
+    record.upstream = "\(upstream.address)"
+
+    // 5. The request, written again from its parts. The guest's credentials go; the host's identity is added.
+    var nominated = Set<String>()
+    for header in headers where header.lower == "connection" {
+      for name in header.value.split(separator: ",") { nominated.insert(name.trimmingCharacters(in: .whitespaces).lowercased()) }
+    }
+    let guestCloses = nominated.contains("close")
+    var out = "\(method) \(target.path)\(target.query.map { "?" + $0 } ?? "") HTTP/1.1\r\nHost: \(rule.hostHeader)\r\n"
+    for header in headers {
+      let lower = header.lower
+      if EgressNames.hopHeaders.contains(lower) || EgressNames.credentialHeaders.contains(lower) || EgressNames.forwardingHeaders.contains(lower)
+        || rule.strip.contains(lower) || nominated.contains(lower) || (secret != nil && lower == "accept-encoding")
+      {
+        continue
+      }
+      out += "\(header.name): \(header.value)\r\n"
+    }
+    var requestHead = HTTPParse.bytes(out)
+    if let secret, let header = rule.injectHeader {
+      requestHead += Array("\(header): \(rule.injectPrefix)".utf8) + secret + [13, 10]
+      // So that an upstream which reflects a request back can be noticed in what it sends.
+      requestHead += Array("Accept-Encoding: identity\r\n".utf8)
+    }
+    switch framing {
+    case .length(let size): requestHead += Array("Content-Length: \(size)\r\n".utf8)
+    case .chunked: requestHead += Array("Transfer-Encoding: chunked\r\n".utf8)
+    case .none, .untilClose: break
+    }
+    requestHead += Array("Connection: close\r\n\r\n".utf8)
+
+    egress.countRequest(rule.rule.name)
+    if !expects.isEmpty {
+      try socket.write(Array("HTTP/1.1 100 Continue\r\n\r\n".utf8), timeoutMs: ms(options.guestStallTimeout))
+    }
+    let stall = ms(options.upstreamStallTimeout)
+    try upstream.send(requestHead, timeoutMs: stall)
+    record.bytesOut += UInt64(requestHead.count)
+    guard egress.spend(rule.rule.name, out: UInt64(requestHead.count)) else { throw Self.overBudget }
+
+    // 6. The body goes up on a thread of its own, so an upstream that answers early is still heard.
+    let body = BodyReader(source, framing: framing, strict: true, who: "guest")
+    let pumpEnd = Locked<PumpEnd?>(nil)
+    let pumpDone = DispatchSemaphore(value: 0)
+    let pumped = Locked<UInt64>(0)
+    var pumping = false
+    if !body.finished {
+      pumping = true
+      let name = rule.rule.name
+      let limit = rule.rule.maxRequestBytes
+      let guestStall = ms(options.guestStallTimeout)
+      let chunked = framing == .chunked
+      let egress = egress
+      let thread = Thread {
+        var end = PumpEnd.done
+        do {
+          var total: UInt64 = 0
+          while let piece = try body.next(timeoutMs: guestStall) {
+            total += UInt64(piece.count)
+            if let limit, total > limit {
+              throw Refusal(
+                status: 413, reason: "too_large", message: "the request body passed the \(limit) bytes capability '\(name)' allows",
+                hint: "Send less, or ask the host to raise maxRequestBytes")
+            }
+            let wire = chunked ? Array(String(piece.count, radix: 16).utf8) + [13, 10] + piece + [13, 10] : piece
+            try upstream.send(wire, timeoutMs: stall)
+            pumped.withLock { $0 += UInt64(wire.count) }
+            guard egress.spend(name, out: UInt64(wire.count)) else { throw Self.overBudget }
+          }
+          if chunked {
+            try upstream.send(Array("0\r\n\r\n".utf8), timeoutMs: stall)
+            pumped.withLock { $0 += 5 }
+          }
+        } catch let refusal as Refusal {
+          end = .refused(refusal)
+          upstream.cancel()
+        } catch {
+          end = .stopped
+          upstream.cancel()
+        }
+        pumpEnd.withLock { $0 = end }
+        pumpDone.signal()
+      }
+      thread.name = "moonpool.egress.body"
+      thread.stackSize = 512 * 1024
+      thread.start()
+    }
+    /// Waits for the pump. With `abandon`, the guest connection is closed first so the pump cannot wait on it.
+    func finishPump(abandon: Bool) -> PumpEnd {
+      guard pumping else { return .done }
+      pumping = false
+      if abandon {
+        upstream.cancel()
+        if pumpDone.wait(timeout: .now() + .milliseconds(200)) != .success {
+          socket.stopReading()
+          pumpDone.wait()
+        }
+      } else {
+        pumpDone.wait()
+      }
+      record.bytesOut += pumped.withLock { $0 }
+      return pumpEnd.withLock { $0 } ?? .stopped
+    }
+
+    // 7. The response.
+    do {
+      let keep = try respond(upstream: upstream, rule: rule, secret: secret, method: method, guestCloses: guestCloses, record: &record)
+      // An upstream that answered before the body was all sent has ended the exchange: no reuse.
+      let early = pumping && pumpEnd.withLock({ $0 }) == nil
+      let end = finishPump(abandon: early)
+      if case .done = end, !early { return keep && body.finished }
+      if case .refused(let refusal) = end {
+        // The answer has gone to the guest already; the host still hears why the upload was cut.
+        record.reason = refusal.reason
+        egress.denied(capability: rule.rule.name, known: true, reason: refusal.reason, method: method, path: record.path, message: refusal.message)
+      }
+      return false
+    } catch {
+      // A refusal from the pump (bad framing, a limit) is the reason the upstream connection died.
+      let end = finishPump(abandon: true)
+      if case .refused(let refusal) = end { throw refusal }
+      throw error
+    }
+  }
+
+  private static let overBudget = Refusal(
+    status: 403, reason: "budget", message: "this VM's egress byte budget is spent; the request was cut",
+    hint: "The budget is set by the host; ask it for more (vm.setEgress)")
+
+  /// Reads the upstream's answer and writes it to the guest. Returns whether the guest connection can
+  /// carry another request.
+  private func respond(
+    upstream: UpstreamConnection, rule: CompiledRule, secret: [UInt8]?, method: String, guestCloses: Bool, record: inout Record
+  ) throws -> Bool {
+    let name = rule.rule.name
+    let stall = ms(options.upstreamStallTimeout)
+    let guestStall = ms(options.guestStallTimeout)
+    let reader = BufferedSource(upstream)
+    var status = 0
+    var reason = ""
+    var headers: [HTTPHeader] = []
+    var interim = 0
+    while true {
+      guard let head = try reader.readHead(limit: HTTPLimits.head, deadline: Deadline(ms: stall), who: "upstream") else {
+        throw RelayStop.upstream("answered with a head larger than \(HTTPLimits.head) bytes")
+      }
+      record.bytesIn += UInt64(head.count)
+      guard egress.spend(name, in: UInt64(head.count)) else { throw Self.overBudget }
+      let parsed: (first: String, headers: [HTTPHeader])
+      do { parsed = try HTTPParse.head(head) } catch { throw RelayStop.upstream("answered with a head that is not valid HTTP") }
+      (status, reason, _) = try HTTPParse.statusLine(parsed.first)
+      headers = parsed.headers
+      if status == 101 { throw RelayStop.upstream("tried to switch protocols, which this proxy does not relay") }
+      guard (100..<200).contains(status) else { break }
+      interim += 1
+      guard interim <= 8 else { throw RelayStop.upstream("sent too many interim responses") }
+    }
+
+    // A redirect is not followed and not passed on: where a request goes is the rule's decision.
+    if (300..<400).contains(status) && status != 304 {
+      let location = headers.first { $0.lower == "location" }?.value ?? ""
+      throw Refusal(
+        status: 502, reason: "redirect",
+        message: "the upstream of capability '\(name)' answered \(status) with a redirect\(Self.redirectHost(location).map { " to \($0)" } ?? ""), and the broker neither follows nor passes on redirects",
+        hint: "Request the final address directly if a capability covers it")
+    }
+    if let secret {
+      let echoed = headers.contains { EchoScanner.contains(HTTPParse.bytes($0.value), secret) || EchoScanner.contains(Array($0.name.utf8), secret) }
+      if echoed || EchoScanner.contains(Array(reason.utf8), secret) {
+        throw Refusal(
+          status: 502, reason: "secret_echo", message: "the upstream of capability '\(name)' sent the host's credential back in a response header, so the response was withheld",
+          hint: "This endpoint reflects requests; it cannot be used through the broker")
+      }
+    }
+    let framing = try HTTPParse.responseFraming(headers, status: status, method: method)
+    if case .length(let size) = framing, let limit = rule.rule.maxResponseBytes, size > limit {
+      throw Refusal(
+        status: 502, reason: "too_large", message: "the upstream of capability '\(name)' answered with \(size) bytes, above the \(limit) bytes the capability allows",
+        hint: "Ask for less, or ask the host to raise maxResponseBytes")
+    }
+
+    var nominated = Set<String>()
+    for header in headers where header.lower == "connection" {
+      for item in header.value.split(separator: ",") { nominated.insert(item.trimmingCharacters(in: .whitespaces).lowercased()) }
+    }
+    let cleanReason = String(reason.unicodeScalars.filter { $0.value >= 32 && $0.value < 127 })
+    var out = "HTTP/1.1 \(status) \(cleanReason)\r\n"
+    for header in headers where !EgressNames.responseDrop.contains(header.lower) && !nominated.contains(header.lower) {
+      out += "\(header.name): \(header.value)\r\n"
+    }
+    let chunkedOut: Bool
+    switch framing {
+    case .none: chunkedOut = false
+    case .length(let size):
+      out += "Content-Length: \(size)\r\n"
+      chunkedOut = false
+    case .chunked, .untilClose:
+      out += "Transfer-Encoding: chunked\r\n"
+      chunkedOut = true
+    }
+    if method == "HEAD", let length = headers.first(where: { $0.lower == "content-length" }), HTTPParse.contentLength(length.value) != nil {
+      out += "Content-Length: \(length.value)\r\n"
+    }
+    if guestCloses { out += "Connection: close\r\n" }
+    out += "\r\n"
+    record.status = status
+    record.answered = true
+    let body = BodyReader(reader, framing: framing, strict: false, who: "upstream")
+    if body.finished { token?.end() }
+    try socket.write(HTTPParse.bytes(out), timeoutMs: guestStall)
+
+    var scanner = secret.map { EchoScanner($0) }
+    var total: UInt64 = 0
+    func forward(_ piece: [UInt8]) throws {
+      guard !piece.isEmpty else { return }
+      let wire = chunkedOut ? Array(String(piece.count, radix: 16).utf8) + [13, 10] + piece + [13, 10] : piece
+      try socket.write(wire, timeoutMs: guestStall)
+    }
+    while true {
+      let next: [UInt8]?
+      do { next = try body.next(timeoutMs: stall) } catch is Refusal { throw RelayStop.upstream("sent a body with broken chunking") }
+      guard let piece = next else { break }
+      total += UInt64(piece.count)
+      record.bytesIn += UInt64(piece.count)
+      if let limit = rule.rule.maxResponseBytes, total > limit {
+        record.reason = "too_large"
+        egress.denied(capability: name, known: true, reason: "too_large", method: method, path: record.path, message: "the response passed the \(limit) bytes capability '\(name)' allows and was cut")
+        return false
+      }
+      guard egress.spend(name, in: UInt64(piece.count)) else {
+        record.reason = "budget"
+        egress.denied(capability: name, known: true, reason: "budget", method: method, path: record.path, message: Self.overBudget.message)
+        return false
+      }
+      // The last piece of a counted body: the request is over once it is written.
+      if body.finished { token?.end() }
+      if scanner != nil {
+        guard let clean = scanner!.feed(piece) else {
+          // The connection is cut here: the bytes of the secret never reach the guest.
+          record.reason = "secret_echo"
+          egress.denied(
+            capability: name, known: true, reason: "secret_echo", method: method, path: record.path,
+            message: "the upstream of capability '\(name)' sent the host's credential back in a response body; the response was cut before it")
+          return false
+        }
+        try forward(clean)
+      } else {
+        try forward(piece)
+      }
+    }
+    token?.end()
+    if scanner != nil { try forward(scanner!.finish()) }
+    if chunkedOut { try socket.write(Array("0\r\n\r\n".utf8), timeoutMs: guestStall) }
+    return !guestCloses
+  }
+
+  /// The host of a `Location`, cut and cleaned, for the message. Never the path or the query.
+  private static func redirectHost(_ location: String) -> String? {
+    guard let range = location.range(of: "://") else { return nil }
+    let host = location[range.upperBound...].prefix { $0 != "/" && $0 != "?" && $0 != "#" && $0 != "@" }
+    let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]")
+    let clean = String(host.prefix(80).filter { allowed.contains($0) })
+    return clean.isEmpty ? nil : clean
+  }
+}

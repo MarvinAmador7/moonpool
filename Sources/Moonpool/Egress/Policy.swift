@@ -1,0 +1,405 @@
+import Foundation
+import Security
+
+/// A rule after validation, in the form the broker matches requests against.
+struct CompiledRule: Sendable {
+  var rule: EgressRule
+  var tls: Bool
+  var host: String
+  var port: UInt16
+  /// The `Host` header the upstream is sent: the rule's host, with the port when it is not the default.
+  var hostHeader: String
+  var methods: [String]
+  var paths: [PathPattern]
+  /// Lowercased header names removed from every request to this upstream.
+  var strip: Set<String>
+  var injectHeader: String?
+  var injectPrefix: String
+  /// DER certificates from `caFile`.
+  var anchors: [Data]?
+  var allowPrivate: Bool
+}
+
+struct CompiledPolicy: Sendable {
+  var policy = EgressPolicy()
+  var rules: [String: CompiledRule] = [:]
+  var names: [String] = []
+  /// What the owner should know about the policy that is not an error.
+  var warnings: [String] = []
+}
+
+enum EgressNames {
+  /// Request headers that carry a credential. They are removed from every request, whatever the rule says:
+  /// the guest never chooses the identity a request is made with (SPEC §5.2, rule 3).
+  static let credentialHeaders: Set<String> = [
+    "authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key", "x-auth-token", "x-amz-security-token",
+    "cookie", "cookie2",
+  ]
+  /// Headers that belong to one hop, and the ones this proxy writes itself.
+  static let hopHeaders: Set<String> = [
+    "connection", "keep-alive", "proxy-connection", "proxy-authenticate", "te", "trailer", "transfer-encoding", "upgrade",
+    "host", "content-length", "expect",
+  ]
+  /// Headers a client could use to speak for another address.
+  static let forwardingHeaders: Set<String> = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "via"]
+  /// Response headers the guest does not get.
+  static let responseDrop: Set<String> = [
+    "connection", "keep-alive", "proxy-connection", "proxy-authenticate", "te", "trailer", "transfer-encoding", "upgrade",
+    "content-length", "set-cookie", "set-cookie2",
+  ]
+
+  static func validSecretName(_ name: String) -> Bool {
+    let bytes = Array(name.utf8)
+    guard (1...64).contains(bytes.count), let first = bytes.first, !(48...57).contains(first) else { return false }
+    return bytes.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 95 }
+  }
+
+  static func validCapabilityName(_ name: String) -> Bool {
+    let bytes = Array(name.utf8)
+    guard (1...32).contains(bytes.count), bytes.first != 45 else { return false }
+    return bytes.allSatisfy { (48...57).contains($0) || (97...122).contains($0) || $0 == 45 }
+  }
+}
+
+enum EgressCompiler {
+  private static func invalid(_ message: String, hint: String? = nil) -> MoonpoolError {
+    MoonpoolError(.invalid, message, hint: hint)
+  }
+
+  /// `scheme://host[:port]` by hand: a URL parser is one more reader that could see a different host.
+  static func parseUpstream(_ text: String, rule name: String) throws -> (tls: Bool, host: String, port: UInt16) {
+    let tls: Bool
+    var rest: Substring
+    if text.hasPrefix("https://") {
+      tls = true
+      rest = text.dropFirst(8)
+    } else if text.hasPrefix("http://") {
+      tls = false
+      rest = text.dropFirst(7)
+    } else {
+      throw invalid("rule \(name): upstream must start with https://", hint: #"for example "https://api.anthropic.com""#)
+    }
+    if rest.hasSuffix("/") { rest = rest.dropLast() }
+    guard !rest.isEmpty, !rest.contains("/"), !rest.contains("@"), !rest.contains("?"), !rest.contains("#") else {
+      throw invalid(
+        "rule \(name): upstream must be a scheme and a host, with an optional port and nothing after it",
+        hint: "paths belong in the rule's paths; credentials are never written into a URL")
+    }
+    var host: Substring = rest
+    var port: UInt16 = tls ? 443 : 80
+    if rest.hasPrefix("[") {
+      guard let close = rest.firstIndex(of: "]") else { throw invalid("rule \(name): the IPv6 literal in upstream has no closing bracket") }
+      host = rest[rest.index(after: rest.startIndex)..<close]
+      let after = rest[rest.index(after: close)...]
+      guard case .v6? = IPAddress(literal: String(host)) else { throw invalid("rule \(name): upstream holds brackets around something that is not an IPv6 address") }
+      if !after.isEmpty {
+        guard after.hasPrefix(":"), let value = UInt16(after.dropFirst()), value > 0 else { throw invalid("rule \(name): the port in upstream is not a number from 1 to 65535") }
+        port = value
+      }
+    } else if let colon = rest.lastIndex(of: ":") {
+      host = rest[..<colon]
+      guard let value = UInt16(rest[rest.index(after: colon)...]), value > 0 else {
+        throw invalid("rule \(name): the port in upstream is not a number from 1 to 65535")
+      }
+      port = value
+    }
+    let lowered = host.lowercased()
+    let hostBytes = Set("abcdefghijklmnopqrstuvwxyz0123456789.-:".utf8)
+    guard (1...253).contains(lowered.utf8.count), lowered.utf8.allSatisfy({ hostBytes.contains($0) }), !lowered.hasPrefix("."), !lowered.hasPrefix("-") else {
+      throw invalid("rule \(name): the host in upstream is not a host name or an IP address", hint: "wildcards are not accepted: a capability has one fixed upstream")
+    }
+    if lowered.contains(":") {
+      guard rest.hasPrefix("[") else { throw invalid("rule \(name): the host in upstream holds a colon", hint: "write an IPv6 address in brackets") }
+    }
+    return (tls, lowered, port)
+  }
+
+  /// Reads PEM certificates from a host file the owner named. The file is opened without following a
+  /// symlink and is at most 1 MiB.
+  static func loadAnchors(_ path: String, rule name: String) throws -> [Data] {
+    guard path.hasPrefix("/") else { throw invalid("rule \(name): caFile must be an absolute path") }
+    let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else { throw invalid("rule \(name): cannot read caFile \(path): \(String(cString: strerror(errno)))") }
+    defer { close(fd) }
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= 1 << 20 else {
+      throw invalid("rule \(name): caFile \(path) is not a regular file of at most 1 MiB")
+    }
+    var bytes = [UInt8](repeating: 0, count: Int(info.st_size))
+    var offset = 0
+    while offset < bytes.count {
+      let count = bytes.withUnsafeMutableBytes { read(fd, $0.baseAddress! + offset, $0.count - offset) }
+      guard count > 0 else { break }
+      offset += count
+    }
+    let text = String(decoding: bytes[..<offset], as: UTF8.self)
+    var certificates: [Data] = []
+    var current: String?
+    for line in text.split(whereSeparator: \.isNewline) {
+      if line.hasPrefix("-----BEGIN CERTIFICATE-----") {
+        current = ""
+      } else if line.hasPrefix("-----END CERTIFICATE-----") {
+        if let body = current, let der = Data(base64Encoded: body), SecCertificateCreateWithData(nil, der as CFData) != nil { certificates.append(der) }
+        current = nil
+      } else if current != nil {
+        current! += line.trimmingCharacters(in: .whitespaces)
+      }
+    }
+    guard !certificates.isEmpty else {
+      throw invalid("rule \(name): caFile \(path) holds no PEM certificate", hint: "it must hold one or more -----BEGIN CERTIFICATE----- blocks")
+    }
+    return certificates
+  }
+
+  static func compile(_ policy: EgressPolicy) throws -> CompiledPolicy {
+    guard policy.rules.count <= 64 else { throw invalid("a policy holds at most 64 rules, got \(policy.rules.count)") }
+    var compiled = CompiledPolicy(policy: policy)
+    for rule in policy.rules {
+      let name = rule.name
+      guard EgressNames.validCapabilityName(name) else {
+        throw invalid(
+          "the rule name \(String(name.prefix(40)).debugDescription) is not valid",
+          hint: "a name is the first path segment the guest uses: 1 to 32 of a-z, 0-9 and '-', not starting with '-'")
+      }
+      guard compiled.rules[name] == nil else { throw invalid("two rules are named \(name)", hint: "a name picks one upstream") }
+      let (tls, host, port) = try parseUpstream(rule.upstream, rule: name)
+      let allowPrivate = rule.allowPrivateAddress ?? false
+      guard tls || allowPrivate else {
+        throw invalid(
+          "rule \(name): an http:// upstream is refused, because the request and any injected secret would cross the network in clear",
+          hint: "use https://; http:// is accepted only together with allowPrivateAddress, for a stand-in on this Mac")
+      }
+      let methods = (rule.methods ?? ["GET", "HEAD", "POST"])
+      guard !methods.isEmpty, methods.count <= 16, methods.allSatisfy({ (1...16).contains($0.utf8.count) && $0.utf8.allSatisfy { (65...90).contains($0) } }) else {
+        throw invalid("rule \(name): methods must be 1 to 16 names in capital letters", hint: #"for example ["GET", "POST"]"#)
+      }
+      guard !methods.contains("CONNECT"), !methods.contains("TRACE") else {
+        throw invalid("rule \(name): CONNECT and TRACE cannot be allowed", hint: "the broker does not tunnel, and TRACE echoes request headers back")
+      }
+      guard !rule.paths.isEmpty, rule.paths.count <= 64 else {
+        throw invalid("rule \(name): paths must list 1 to 64 patterns", hint: #"for example ["/v1/messages", "/v1/models/**"]; ["/**"] allows every path"#)
+      }
+      let patternBytes = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()+,;=:@/*".utf8)
+      for path in rule.paths {
+        guard path.hasPrefix("/"), path.utf8.count <= 256, path.utf8.allSatisfy({ patternBytes.contains($0) }) else {
+          throw invalid(
+            "rule \(name): the path pattern \(String(path.prefix(60)).debugDescription) is not valid",
+            hint: "a pattern starts with / and holds URI path characters; * matches inside one segment and ** across segments")
+        }
+      }
+      var strip = Set<String>()
+      for header in rule.strip ?? [] {
+        guard HTTPParse.isToken(header), header.utf8.count <= 64 else { throw invalid("rule \(name): strip holds \(String(header.prefix(40)).debugDescription), which is not a header name") }
+        strip.insert(header.lowercased())
+      }
+      guard (rule.strip ?? []).count <= 32 else { throw invalid("rule \(name): strip lists at most 32 headers") }
+      var injectHeader: String?
+      var injectPrefix = ""
+      if let inject = rule.inject {
+        guard EgressNames.validSecretName(inject.secret) else {
+          throw invalid("rule \(name): inject.secret \(String(inject.secret.prefix(40)).debugDescription) is not a secret name", hint: "1 to 64 of A-Z, a-z, 0-9 and _, not starting with a digit")
+        }
+        let header = inject.header.lowercased()
+        guard HTTPParse.isToken(header), header.utf8.count <= 64, !EgressNames.hopHeaders.contains(header), !EgressNames.forwardingHeaders.contains(header) else {
+          throw invalid("rule \(name): inject.header \(String(inject.header.prefix(40)).debugDescription) cannot carry a secret", hint: "name the header the API reads its key from, such as x-api-key or authorization")
+        }
+        let prefix = inject.prefix ?? (header == "authorization" ? "Bearer " : "")
+        guard prefix.utf8.count <= 32, prefix.utf8.allSatisfy({ (32...126).contains($0) }) else {
+          throw invalid("rule \(name): inject.prefix must be at most 32 printable ASCII characters")
+        }
+        injectHeader = header
+        injectPrefix = prefix
+        strip.insert(header)
+      }
+      let anchors = try rule.caFile.map { try loadAnchors($0, rule: name) }
+      if let literal = IPAddress(literal: host), let why = literal.nonPublicReason, !allowPrivate {
+        compiled.warnings.append("rule \(name): \(host) is a \(why) address, so every request to it will be refused unless the rule sets allowPrivateAddress")
+      }
+      let defaultPort: UInt16 = tls ? 443 : 80
+      let bracketed = host.contains(":") ? "[\(host)]" : host
+      compiled.rules[name] = CompiledRule(
+        rule: rule, tls: tls, host: host, port: port, hostHeader: port == defaultPort ? bracketed : "\(bracketed):\(port)", methods: methods,
+        paths: rule.paths.map(PathPattern.init), strip: strip, injectHeader: injectHeader, injectPrefix: injectPrefix, anchors: anchors,
+        allowPrivate: allowPrivate)
+      compiled.names.append(name)
+    }
+    return compiled
+  }
+}
+
+/// Secrets the host holds for the broker: one file per name under `<home>/secrets`, mode 0600 in a 0700
+/// directory. A value is read when a request needs it and goes nowhere but into that request's header:
+/// not into a guest, the ledger, a log, an event or an error message.
+public final class SecretStore: Sendable {
+  private let directory: URL
+  private let lock = Locked(())
+
+  init(home: URL) {
+    directory = home.appendingPathComponent("secrets", isDirectory: true)
+  }
+
+  private func path(_ name: String) throws -> String {
+    guard EgressNames.validSecretName(name) else {
+      throw MoonpoolError(.invalid, "\(String(name.prefix(40)).debugDescription) is not a secret name", hint: "1 to 64 of A-Z, a-z, 0-9 and _, not starting with a digit")
+    }
+    return directory.appendingPathComponent(name).path
+  }
+
+  /// Stores a value. It must be usable as a header value: 8 to 8192 printable ASCII characters, with no
+  /// space at either end. The lower bound is for the echo check: the broker cuts any response that holds
+  /// the value, and a value of a few characters would be found in ordinary responses.
+  public func set(_ name: String, value: String) throws {
+    let path = try path(name)
+    let bytes = Array(value.utf8)
+    guard (8...8192).contains(bytes.count), bytes.allSatisfy({ (32...126).contains($0) }), bytes.first != 32, bytes.last != 32 else {
+      throw MoonpoolError(
+        .invalid, "the value for \(name) cannot be used as a credential in a header",
+        hint: "it must be 8 to 8192 printable ASCII characters with no space or newline at either end; a trailing newline from echo is the usual cause")
+    }
+    try lock.withLock { _ in
+      do {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      } catch {
+        throw MoonpoolError(.internal, "cannot create \(directory.path)")
+      }
+      chmod(directory.path, 0o700)
+      let temporary = directory.appendingPathComponent(".\(name).tmp").path
+      unlink(temporary)
+      let fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+      guard fd >= 0 else { throw MoonpoolError(.internal, "cannot write the secret \(name): \(String(cString: strerror(errno)))") }
+      defer { close(fd) }
+      try HostFile.writeAll(fd: fd, Data(bytes))
+      guard fchmod(fd, 0o600) == 0, rename(temporary, path) == 0 else {
+        unlink(temporary)
+        throw MoonpoolError(.internal, "cannot store the secret \(name)")
+      }
+    }
+  }
+
+  /// Names and when each was set. Never a value.
+  public func list() -> [SecretInfo] {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+    return names.sorted().compactMap { name in
+      guard EgressNames.validSecretName(name) else { return nil }
+      var info = stat()
+      guard lstat(directory.appendingPathComponent(name).path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+      return SecretInfo(name: name, setAt: Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec)))
+    }
+  }
+
+  /// Idempotent. Returns whether there was one.
+  @discardableResult
+  public func delete(_ name: String) throws -> Bool {
+    let path = try path(name)
+    return lock.withLock { _ in unlink(path) == 0 }
+  }
+
+  /// The value, for the broker only.
+  func value(_ name: String) -> [UInt8]? {
+    guard let path = try? path(name) else { return nil }
+    let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else { return nil }
+    defer { close(fd) }
+    var buffer = [UInt8](repeating: 0, count: 8193)
+    let count = read(fd, &buffer, buffer.count)
+    guard (8...8192).contains(count) else { return nil }
+    return Array(buffer[..<count])
+  }
+}
+
+/// One line of JSON per request the broker saw, in `<home>/egress.log` (0600). The line holds the VM, the
+/// capability, the method, the path cut to 256 bytes, the length of the query, the status, the byte counts
+/// and the duration. It holds no header, no query text, no body and no secret.
+final class EgressAudit: Sendable {
+  struct Line: Encodable {
+    var at: Date
+    var vm: String
+    var capability: String?
+    var method: String?
+    var path: String?
+    var queryBytes: Int?
+    /// The status the guest was given.
+    var status: Int
+    /// Set when the broker refused or failed the request itself.
+    var reason: String?
+    var upstream: String?
+    var bytesOut: UInt64
+    var bytesIn: UInt64
+    var ms: Double
+  }
+
+  private let url: URL
+  private let cap: UInt64
+  private let state = Locked<(fd: Int32, written: UInt64)>((-1, 0))
+
+  init(home: URL, cap: UInt64) {
+    url = home.appendingPathComponent("egress.log")
+    self.cap = cap
+  }
+
+  deinit {
+    let fd = state.withLock { $0.fd }
+    if fd >= 0 { close(fd) }
+  }
+
+  func append(_ line: Line) {
+    guard var data = try? WireJSON.encode(line) else { return }
+    data.append(10)
+    state.withLock { state in
+      if state.fd >= 0, state.written + UInt64(data.count) > cap {
+        // One generation is kept, so a guest that floods the log costs at most twice the cap.
+        close(state.fd)
+        state.fd = -1
+        _ = rename(url.path, url.path + ".1")
+      }
+      if state.fd < 0 {
+        state.fd = open(url.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        var info = stat()
+        state.written = state.fd >= 0 && fstat(state.fd, &info) == 0 ? UInt64(info.st_size) : 0
+      }
+      guard state.fd >= 0 else { return }
+      try? HostFile.writeAll(fd: state.fd, data)
+      state.written += UInt64(data.count)
+    }
+  }
+}
+
+/// Finds a secret in a stream without holding the stream back: only bytes that could be the start of the
+/// secret wait for the next piece.
+struct EchoScanner {
+  private let needle: [UInt8]
+  private var held: [UInt8] = []
+
+  init(_ needle: [UInt8]) { self.needle = needle }
+
+  static func contains(_ haystack: [UInt8], _ needle: [UInt8]) -> Bool {
+    guard !needle.isEmpty, haystack.count >= needle.count else { return false }
+    let first = needle[0]
+    var index = 0
+    let last = haystack.count - needle.count
+    while index <= last {
+      if haystack[index] == first && haystack[index..<(index + needle.count)].elementsEqual(needle) { return true }
+      index += 1
+    }
+    return false
+  }
+
+  /// The bytes that may go on, or `nil` when the secret is in the stream.
+  mutating func feed(_ piece: [UInt8]) -> [UInt8]? {
+    let data = held + piece
+    if Self.contains(data, needle) { return nil }
+    var keep = min(needle.count - 1, data.count)
+    while keep > 0 {
+      if data[(data.count - keep)...].elementsEqual(needle[..<keep]) { break }
+      keep -= 1
+    }
+    held = Array(data[(data.count - keep)...])
+    return Array(data[..<(data.count - keep)])
+  }
+
+  /// What was held when the stream ended. It is not the secret, only the start of something like it.
+  mutating func finish() -> [UInt8] {
+    defer { held = [] }
+    return held
+  }
+}

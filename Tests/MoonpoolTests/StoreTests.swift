@@ -88,8 +88,8 @@ import Virtualization
     await expectError(.invalid) {
       _ = try await pool.create(VMSpec(name: "x", source: .template("base"), memory: Memory(max: .mib(256), floor: .mib(512))))
     }
-    await expectError(.unsupported) {
-      _ = try await pool.create(VMSpec(name: "x", source: .template("base"), egress: EgressPolicy(rules: [HostRule(host: "example.com")])))
+    await expectError(.invalid) {
+      _ = try await pool.create(VMSpec(name: "x", source: .template("base"), egress: EgressPolicy(rules: [EgressRule(name: "x", upstream: "http://example.com", paths: ["/"])])))
     }
     await expectError(.invalid) { _ = try await pool.create(VMSpec(name: "x", source: .template("base"), idemKey: String(repeating: "k", count: 200))) }
     await expectError(.notFound) { _ = try await pool.create(VMSpec(name: "x", source: .template("base"), kernel: "9.9")) }

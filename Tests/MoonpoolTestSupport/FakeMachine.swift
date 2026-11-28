@@ -14,6 +14,7 @@ public final class FakeHypervisor: Sendable {
   public let behavior = Locked(Behavior())
   public let log = Locked<[String]>([])
   private let stopHandlers = Locked<[@Sendable (String?) -> Void]>([])
+  private let egressHandlers = Locked<[(@Sendable (Int32) -> Void)?]>([])
 
   public init() {}
 
@@ -21,6 +22,7 @@ public final class FakeHypervisor: Sendable {
     { [self] config in
       log.withLock { $0.append(config.machineIdentifier == nil ? "create" : "create-with-identifier") }
       stopHandlers.withLock { $0.append(config.onStop) }
+      egressHandlers.withLock { $0.append(config.onEgressConnection) }
       return FakeMachine(hypervisor: self, config: config)
     }
   }
@@ -28,6 +30,15 @@ public final class FakeHypervisor: Sendable {
   /// The newest machine's guest powers off by itself.
   public func guestStops(_ reason: String? = nil) {
     stopHandlers.withLock { $0.last }?(reason)
+  }
+
+  /// The newest machine's guest connects to the host's egress port (vsock port 3). Returns the guest's
+  /// end, which the caller owns, or `nil` when the machine listens on no such port.
+  public func guestDialsEgress() throws -> Int32? {
+    guard let handler = egressHandlers.withLock({ $0.last ?? nil }) else { return nil }
+    let (guest, host) = try UnixSocket.pair()
+    handler(host)
+    return guest
   }
 
   public var calls: [String] { log.withLock { $0 } }

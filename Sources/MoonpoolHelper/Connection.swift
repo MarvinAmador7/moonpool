@@ -15,11 +15,8 @@ struct Connection: Sendable {
   private static let unsupported: [String: String] = [
     "bundle.in": "copy the bundle in with copy.in and run git in the guest with exec.start",
     "bundle.out": "run git bundle in the guest with exec.start and fetch the file with copy.out",
-    "secret.set": "there is no egress proxy yet, so there is nothing to inject a secret into",
-    "secret.list": "there is no egress proxy yet",
-    "secret.delete": "there is no egress proxy yet",
     "vm.manifest": "vm.list and capacity.get carry the limits that exist today",
-    "egress.request": "there is no egress proxy yet; VMs have no network device",
+    "egress.request": "a guest has no channel to ask through yet; the host changes a policy with vm.setEgress",
   ]
 
   func run() async {
@@ -101,14 +98,28 @@ struct Connection: Sendable {
 
   private func forwardEvents() -> Task<Void, Never> {
     let events = server.pool.events()
+    let denials = server.pool.egressEvents()
     let lost = server.pool.lostAtStart
     return Task {
       for id in lost {
         try? await channel.send(.event(name: "vm.lost", body: ["vm": .string(id.rawValue)]))
       }
-      for await event in events {
-        guard !Task.isCancelled, let body = try? JSONValue(encoding: event) else { return }
-        do { try await channel.send(.event(name: event.event, body: body)) } catch { return }
+      await withTaskGroup(of: Void.self) { group in
+        group.addTask {
+          for await event in events {
+            guard !Task.isCancelled, let body = try? JSONValue(encoding: event) else { return }
+            do { try await channel.send(.event(name: event.event, body: body)) } catch { return }
+          }
+        }
+        group.addTask {
+          for await event in denials {
+            guard !Task.isCancelled, let body = try? JSONValue(encoding: event) else { return }
+            do { try await channel.send(.event(name: event.event, body: body)) } catch { return }
+          }
+        }
+        // One stream ending (the connection is gone) ends the other.
+        await group.next()
+        group.cancelAll()
       }
     }
   }
@@ -190,6 +201,8 @@ struct Connection: Sendable {
         base64: request.encoding == "base64")
       guard case .object(let fields) = try JSONValue(encoding: page) else { throw WireError(.internal, "output page") }
       return try object(fields, ms: Timing(helper: watch.ms))
+    case "secret.list":
+      return try object(["secrets": try JSONValue(encoding: pool.secrets.list())], ms: Timing(helper: watch.ms))
     case "exec.signal", "exec.resize", "exec.closeStdin":
       struct Params: Decodable { var exec: String }
       let id = try decode(params, Params.self, method).exec
@@ -204,6 +217,7 @@ struct Connection: Sendable {
       if let cpus = request.cpus { spec.cpus = cpus }
       if let memory = request.memory { spec.memory = memory }
       if let labels = request.labels { spec.labels = labels }
+      if let egress = request.egress { spec.egress = egress }
       if let seconds = request.deleteAfterSeconds {
         guard seconds >= 0, seconds <= 10 * 365 * 86400 else { throw WireError(.invalid, "deleteAfterSeconds must be between 0 and ten years") }
         spec.deleteAfter = .milliseconds(Int64(seconds * 1000))
@@ -289,14 +303,33 @@ struct Connection: Sendable {
       let name = try decode(params, SocketWire.Named.self, method).name
       return try lifecycle(try await vm(params, method).rollback(to: name))
     case "vm.setEgress":
-      struct Params: Decodable { var rules: [JSONValue]? }
-      _ = try vm(params, method)
-      guard (try decode(params, Params.self, method).rules ?? []).isEmpty else {
+      // {vm, rules: [EgressRule], budget?: {requests, bytesOut, bytesIn}}. No rules: nothing leaves the guest.
+      let target = try vm(params, method)
+      if let rules = params["rules"]?.arrayValue, rules.contains(where: { $0["name"] == nil && ($0["host"] != nil || $0["mode"] != nil) }) {
         throw WireError(
-          .unsupported, "egress rules are not supported yet: this build has no proxy",
-          hint: "the only policy is deny-all; the VM has no network device")
+          .unsupported, "rules of the form {host, mode} (tunnel, TLS termination) are not supported by this helper",
+          hint: #"this build has base-URL capabilities: {"name": "anthropic", "upstream": "https://api.anthropic.com", "methods": ["POST"], "paths": ["/v1/messages"], "inject": {"secret": "ANTHROPIC_API_KEY", "header": "x-api-key"}}"#)
       }
-      return try object([:], ms: Timing(helper: watch.ms))
+      let policy = try decode(params, EgressPolicy.self, method)
+      let warnings = try await target.setEgress(policy)
+      return try object(
+        ["egress": try JSONValue(encoding: target.egressStatus), "warnings": .array(warnings.map { .string($0) })], ms: Timing(helper: watch.ms))
+    case "secret.set":
+      // The value is in this request and in the file it is written to, and nowhere else: the reply, the
+      // idempotency cache and every error name the secret only.
+      struct Params: Decodable {
+        var name: String
+        var value: String
+      }
+      let request: Params
+      do { request = try params.decode(Params.self) } catch {
+        throw WireError(.invalid, "bad params for secret.set: it takes name and value, both strings")
+      }
+      try pool.secrets.set(request.name, value: request.value)
+      return try object(["name": .string(request.name)], ms: Timing(helper: watch.ms))
+    case "secret.delete":
+      let name = try decode(params, SocketWire.Named.self, method).name
+      return try object(["deleted": .bool(try pool.secrets.delete(name))], ms: Timing(helper: watch.ms))
     case "gc.run":
       let removed = await pool.gc()
       return try object(["destroyed": .array(removed.map { .string($0.rawValue) })], ms: Timing(helper: watch.ms))

@@ -146,6 +146,8 @@ public struct VMStats: Codable, Sendable, Equatable {
   public var stateBytes: UInt64?
   /// What the agent reported, as it sent it. Guest data: treat as untrusted.
   public var guest: JSONValue?
+  /// The egress policy, the counters per capability and the budget's use.
+  public var egress: EgressStatus?
 
   public init(
     state: VMState, hostFootprintBytes: UInt64? = nil, diskAllocatedBytes: UInt64, diskLogicalBytes: UInt64,
@@ -453,6 +455,8 @@ public enum SocketWire {
     /// A version under `<home>/kernel`. The newest is used when absent.
     public var kernel: String?
     public var idemKey: String?
+    /// The egress policy to start with. Absent: nothing leaves the guest.
+    public var egress: EgressPolicy?
     public init(
       name: String, template: String, cpus: Int? = nil, memory: Memory? = nil, labels: [String: String]? = nil,
       deleteAfterSeconds: Double? = nil, kernel: String? = nil, idemKey: String? = nil

@@ -425,7 +425,7 @@ final class Fixture: Sendable {
     await expectCode(.unsupported) { try client.call("vm.setEgress", ["vm": .string(id), "rules": [["host": "example.com"]]]) }
     await expectCode(.unsupported) { try client.call("template.create", ["name": "oci", "from": ["ociRef": "alpine"]]) }
     await expectCode(.unsupported) { try client.call("no.such.method") }
-    for method in ["bundle.in", "bundle.out", "secret.set", "secret.list", "secret.delete", "vm.manifest", "egress.request"] {
+    for method in ["bundle.in", "bundle.out", "vm.manifest", "egress.request"] {
       do {
         _ = try await blocking { try client.call(method, ["vm": .string(id)]) }
         Issue.record("\(method) should be unsupported")
@@ -545,6 +545,92 @@ final class Fixture: Sendable {
     #expect(fixture.sandbox.pool.runningCount == 0)
     #expect(try await fixture.sandbox.pool.vm(VMID(id)).info.state == .stopped)
     #expect(FileManager.default.fileExists(atPath: fixture.sandbox.home.appendingPathComponent("vms/\(id)/disk.img").path))
+  }
+
+  @Test func `secrets and egress rules over the socket`() async throws {
+    let fixture = try await Fixture()
+    let client = try await fixture.client()
+    let watcher = try await fixture.client(events: true)
+    let id = try await fixture.bootedVM(client)
+    let upstream = try FakeUpstream()
+    let secret = "sk-socket-SECRET-abcdefghijklmnop"
+    let home = fixture.sandbox.home
+
+    try await blocking {
+      // A value goes in; names come out.
+      #expect(try client.call("secret.set", ["name": "API_KEY", "value": .string(secret), "idemKey": "set-1"])["name"] == "API_KEY")
+      let listed = try client.call("secret.list")
+      #expect(listed["secrets"]?.arrayValue?.compactMap { $0["name"]?.stringValue } == ["API_KEY"])
+      #expect(!WireJSON.pretty(listed).contains(secret))
+      var info = stat()
+      #expect(stat(home.appendingPathComponent("secrets/API_KEY").path, &info) == 0 && info.st_mode & 0o777 == 0o600)
+    }
+    await expectCode(.invalid) { try client.call("secret.set", ["name": "bad name", "value": "v"]) }
+    await expectCode(.invalid) { try client.call("secret.set", ["name": "KEY", "value": "two\nlines"]) }
+    await expectCode(.invalid) { try client.call("secret.set", ["name": "KEY"]) }
+    await expectCode(.invalid) { try client.call("vm.setEgress", ["vm": .string(id), "rules": [["name": "x", "upstream": "http://example.com", "paths": ["/"]]]]) }
+    await expectCode(.invalid) { try client.call("vm.setEgress", ["vm": .string(id), "rules": [["name": "x"]]]) }
+    await expectCode(.notFound) { try client.call("vm.setEgress", ["vm": "vm-missing", "rules": []]) }
+
+    let rule: JSONValue = [
+      "name": "api", "upstream": .string(upstream.url), "methods": ["POST"], "paths": ["/v1/messages"],
+      "inject": ["secret": "API_KEY", "header": "x-api-key"], "allowPrivateAddress": true,
+    ]
+    let metadata: JSONValue = ["name": "meta", "upstream": "https://169.254.169.254", "paths": ["/**"]]
+    try await blocking {
+      let set = try client.call("vm.setEgress", ["vm": .string(id), "rules": [rule, metadata], "budget": ["requests": 10]])
+      #expect(set["egress"]?["policy"]?["rules"]?.arrayValue?.count == 2 && set["egress"]?["policy"]?["budget"]?["requests"] == 10)
+      #expect(set["warnings"]?.arrayValue?.count == 1)
+    }
+
+    // The guest's requests, as bytes on the vsock connection.
+    func guest(_ request: String) throws -> String {
+      let fd = try #require(try fixture.sandbox.hypervisor.guestDialsEgress())
+      defer { close(fd) }
+      let bytes = Array(request.utf8)
+      #expect(write(fd, bytes, bytes.count) == bytes.count)
+      var received: [UInt8] = []
+      var chunk = [UInt8](repeating: 0, count: 65536)
+      while true {
+        let count = read(fd, &chunk, chunk.count)
+        if count <= 0 { break }
+        received += chunk[..<count]
+      }
+      return String(decoding: received, as: UTF8.self)
+    }
+    let host = "Host: 127.0.0.1:3128\r\nConnection: close\r\n"
+    #expect(try guest("POST /api/v1/messages HTTP/1.1\r\n\(host)x-api-key: sk-attacker\r\nContent-Length: 2\r\n\r\n{}").hasPrefix("HTTP/1.1 200"))
+    #expect(upstream.requests.first?.header("x-api-key") == [secret])
+    #expect(try guest("GET /api/v1/files HTTP/1.1\r\n\(host)\r\n").hasPrefix("HTTP/1.1 403"))
+    #expect(try guest("GET /meta/latest/meta-data HTTP/1.1\r\n\(host)\r\n").contains("private_address"))
+
+    try await blocking {
+      var reasons: [String] = []
+      while reasons.count < 2, let event = try watcher.nextEvent(timeoutMs: 3000) {
+        guard event.name == "egress.denied" else { continue }
+        #expect(event.body["vm"]?.stringValue == id && !WireJSON.pretty(event.body).contains(secret))
+        reasons.append(event.body["reason"]?.stringValue ?? "")
+      }
+      #expect(reasons == ["method", "private_address"])
+      let stats = try client.call("vm.stats", ["vm": .string(id)])["stats"]?["egress"]
+      let counters = stats?["capabilities"]?.arrayValue?.first
+      #expect(counters?["requests"] == 1 && counters?["denied"] == 1 && stats?["used"]?["requests"] == 1)
+
+      // A deleted secret stops the capability; a cleared policy stops everything.
+      #expect(try client.call("secret.delete", ["name": "API_KEY"])["deleted"] == true)
+      #expect(try client.call("secret.delete", ["name": "API_KEY"])["deleted"] == false)
+    }
+    #expect(try guest("POST /api/v1/messages HTTP/1.1\r\n\(host)Content-Length: 0\r\n\r\n").hasPrefix("HTTP/1.1 503"))
+    try await blocking { try client.call("vm.setEgress", ["vm": .string(id), "rules": []]) }
+    #expect(try guest("POST /api/v1/messages HTTP/1.1\r\n\(host)Content-Length: 0\r\n\r\n").contains("no_policy"))
+    #expect(upstream.requests.count == 1)
+
+    // Nothing the helper wrote holds the secret, apart from the one file that is the secret.
+    for file in ["ledger.json", "egress.log", "vms/\(id)/meta.json"] {
+      let text = try String(contentsOf: home.appendingPathComponent(file), encoding: .utf8)
+      #expect(!text.contains(secret) && !text.contains("sk-attacker"), "\(file)")
+    }
+    await fixture.stop()
   }
 
   @Test func `one process owns a home at a time`() async throws {
