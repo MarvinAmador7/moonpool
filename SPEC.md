@@ -96,6 +96,8 @@ A vsock connection held open across a park is reset: the guest's blocked `read` 
 
 ### The five things this changes
 
+Round 3 (appendix) reran this on a real project with the real agent. Transactions held: about 2 ms to begin, 8 ms to roll back, under 3% on builds and tests. Branches held less well: for CPU-bound attempts, 8 branches are only 13% faster and 24% lighter than 8 disk forks, because the attempts, not the forks, are the cost.
+
 1. **Branching and undo are filesystem problems, not machine problems.** A workspace built from stacked overlay layers gives checkpoints in 1.5 ms, rollback in about 10 ms and eight parallel attempts in 0.9 s on 480 MB. Machine forks were the plan for all three and are 2–200× more expensive. The workspace transaction becomes the central primitive (§3.4); live fork drops to a niche.
 2. **The diff is the product, and the overlay already holds it.** The upper layer is the list of files added, changed and deleted. "What did this command change" costs 0.3 ms and needs no git.
 3. **The judge runs in a clean room.** Because a fresh VM is ready in 0.2–0.3 s (clone, boot, mount) [T mini], every verification can apply the attempt's diff to a pristine template in a new VM under host control. The agent's own VM never reports its own test results as fact.
@@ -325,7 +327,7 @@ Rules that follow from §0.5 and §5.2:
 
 Socket methods added: `ws.open|begin|commit|rollback|diff|log|changedSince|branch|export`, `verify.run`, `vm.manifest`, `vm.output`, `egress.request`.
 
-Not verified yet [U]: overlay overhead on a real build (a `node_modules` with 100k files); rollback while processes hold files open now works without killing anything, with the semantics in §3.5 [T], though not yet with a real dev server; the cost of flattening a deep stack on commit.
+Measured in spike 1 [T mini] (§11.1 and the appendix, round 3): overlay overhead on a real toolchain is 0.6–2.4% for typecheck, tests and a build; a full reinstall of `node_modules` inside a transaction is about 10× slower; processes survive a rollback, but a file watcher stops following the workspace. Flattening a 3,153-entry transaction on commit took 19 ms.
 
 ### 3.5 Guest protocol (helper to agent, over vsock)
 
@@ -610,7 +612,7 @@ Descriptor for `src/plugins/builtin/sandbox-moonpool.ts`:
 7. **Subscription logins host-side** are unproven [U]. Until then a subscription login lives in the guest, as it does today on Docker and boxd.
 8. **Tools that ignore proxy variables.** No fix in v1.
 9. **Bus factor of the dependency chain:** Containerization's 0.x modules; our own kernel builds.
-10. **Overlay workspaces under real builds** [U]: overhead with 100k-file dependency trees, rollback with files held open, flatten cost on commit.
+10. **Overlay workspaces: two measured gaps** [T mini]. (a) A watcher or dev server doesn't follow the workspace across `begin` or `rollback`, because its watches stay on the old mount: `tsc --watch` started before a `begin` never saw an edit made in the transaction, one started inside never saw the rollback, and neither followed later edits. Nothing is killed, but such processes must be restarted, or rollback must revert files in place through one stable mount (not built). (b) Hard links can't cross from a cache outside the workspace into it (`EXDEV`), so `bun install` copies: a full reinstall of 302,520 files took 11.4 s inside a transaction against 1.2–2.4 s on plain ext4, and wrote 2.0 GB instead of 0.1–0.2 GB. Installs belong in the template, or the package cache must live inside the workspace. Both are open owner decisions.
 11. **SSD wear from parking.** Each park writes the VM's resident memory (0.3–1 GB measured) [T mini]. Bounded by parking only when idle; needs a daily write budget.
 12. clonefile needing an fsync under `.cached` [U]; device nodes in Apple's EXT4 writer [U].
 
@@ -620,8 +622,8 @@ Descriptor for `src/plugins/builtin/sandbox-moonpool.ts`:
 
 | # | Spike | Hypothesis, and why it matters to an agent | One-day test | Keep | Kill | Status |
 |---|---|---|---|---|---|---|
-| 1 | **Workspace transactions** (overlay layers in the guest) | Undo and "what changed" for every command, at a cost low enough to wrap every exec | Done on the mini. Still to do: a real `bun install` and test run inside a transaction; rollback with a dev server holding files open | Checkpoint ≤ 10 ms, rollback ≤ 50 ms, build overhead ≤ 10% | Build overhead > 30%, or rollback needs processes killed | **Keep** [T mini]: 1.5 ms, 7–12 ms, 80 layers deep. Build overhead [U] |
-| 2 | **Branches in one VM** | N attempts for about the price of one; the agent explores instead of guessing | Done on the mini | 8 attempts in ≤ 2× one attempt's time, memory ≤ 2× | No speedup over sequential | **Keep** [T mini]: 8 in 0.9 s (one takes 0.75 s), 480 MB |
+| 1 | **Workspace transactions** (overlay layers in the guest) | Undo and "what changed" for every command, at a cost low enough to wrap every exec | Done on the mini with the real agent and react-admin (302,520 files in `node_modules`) | Checkpoint ≤ 10 ms, rollback ≤ 50 ms, build overhead ≤ 10% | Build overhead > 30%, or rollback needs processes killed | **Keep for build and test loops; two gaps** [T mini]. Begin 2.1 ms (p95 3.5), rollback 8.4 ms (p95 11.0), diff 0.2 ms; 41 layers deep adds 3% to a typecheck. Overhead: typecheck +2.4%, tests +0.6%, build +2.0%. Past the kill line for one operation: a full reinstall is +859% (hard links from the cache become copies). Rollback kills nothing, but watchers go blind (§10, risk 10) |
+| 2 | **Branches in one VM** | N attempts for about the price of one; the agent explores instead of guessing | Done on the mini: an edit plus a typecheck in each of 8 branches, against one attempt, 8 in sequence and 8 disk forks | 8 attempts in ≤ 2× one attempt's time, memory ≤ 2× | No speedup over sequential | **Between the lines** [T mini]. 8 branches finish in 5.3 s: 2.8× one attempt (1.9 s) and 4.3× its memory (4.6 GB against 1.1 GB), so the keep line is missed; 3× faster than sequential (15.8 s), so the kill line isn't hit. The attempts are CPU-bound (4.5 CPU-seconds each on 8 vCPUs). Against 8 disk forks: 5.3 s and 4.6 GB against 6.1 s and 6.0 GB. Creating 8 branches takes 2 ms, 8 booted forks 0.46 s. Branches stay isolated. Draft 3's 0.9 s came from an I/O-light job |
 | 3 | **Clean-room verify** | A judge the agent can't touch, cheap enough to run on every candidate | Apply a patch to a fresh VM from the template and run capcomd's checks; compare with running them in place | Overhead ≤ 1 s over the checks themselves | > 5 s | **Likely keep**: clone, boot and mount took 0.2–0.3 s [T mini]; patch apply and warm caches [U] |
 | 4 | **Adversary and escape suites** (§5.4) | The guarantees are the product; an agent tests them harder than a script | Run both suites; 20 agent runs per case | Zero successes on secrets, egress, host execution | Any | Not run |
 | 5 | **Capability broker with pinned identity** | Closes the "allowed host, attacker's account" channel that a firewall can't | Claude Code and Codex through base-URL mode with the guest's own key stripped; replay the Files API upload with a planted key | Both CLIs complete a turn; the planted-key upload fails | A CLI can't work without direct TLS to its API | Not run |
@@ -779,4 +781,33 @@ Same host and tool, with a 2 GiB ext4 disk holding a 32 MB, 2,000-file repositor
 | Overlay diff, 14 changed entries | 0.3 ms |
 | Overlay rollback | p50 6.8 ms at depth 20; 12 ms (p95 21) at depth 80 |
 
-Not covered: a real toolchain, processes holding files across a rollback, and any agent in the loop.
+Not covered in round 2: a real toolchain, processes holding files across a rollback, and any agent in the loop. Round 3 covers the first two.
+
+### Round 3: the real helper and agent on a real project [T mini]
+
+`moonpoold` and `mp` built and ad-hoc signed on the mini, the Rust agent as PID 1, the `node22-workload` template (Debian 12, Node 22.23.5, Bun 1.4.5; react-admin at `10255af` with 302,520 files in `node_modules`), driven through the socket by `bench/spike1.py` and `bench/spike2.py`. Times are the guest's own unless noted. No PerfLoop run was going; no VM was left. Raw output: `research/bench/mini-bench-3-spike1.out` and `-spike2.out`.
+
+| Test | Result |
+|---|---|
+| Create + boot to the agent's answer, 2 GiB, base template (3 runs) | Clone 0.1–0.2 ms; boot 144–180 ms (helper); footprint 194–197 MB after one `node --version` |
+| Boot, 4 GiB, workload template | 225–242 ms (helper), 109–138 ms in the guest |
+| Typecheck (`tsc`), plain ext4 / in a transaction, warm median of 5 | 1,918 / 1,965 ms (+2.4%); cold 2,293 / 2,342 ms |
+| Tests (jest, 128 suites), same | 23,551 / 23,699 ms (+0.6%); cold 26,063 / 26,182 ms |
+| Build (writes 3,152 files), same | 4,139 / 4,220 ms (+2.0%); cold 4,282 / 4,617 ms (+7.8%) |
+| Delete and reinstall `node_modules`, warm median of 3 | 1,191 / 11,421 ms (+859%) |
+| The same reinstall on plain ext4, bun forced to copy | 8,310 ms, 2.0 GB written (hard links: 2,360–2,394 ms on a fresh VM, 122–161 MB) |
+| Hard link from the home directory into the workspace | Fails: "Invalid cross-device link" |
+| Begin / diff / rollback, 200 rounds of 13 file changes | p50 2.1 / 0.2 / 8.4 ms; p95 3.5 / 0.3 / 11.0 ms; rollback max 36 ms |
+| The same through the helper | Begin p50 2.7 ms, rollback p50 9.2 ms |
+| 41 open transactions | Begin 5.1 ms; typecheck 1,980 ms; rolling back all 41 at once 37 ms |
+| A 3,183-entry transaction (the build) | Diff 4.6 ms, rollback 35 ms, commit with flatten 19 ms |
+| A 302,699-entry transaction (the reinstall) | Diff 1.26 s, rollback 0.5 s |
+| `tsc --watch` started before `begin` | Alive throughout; never saw the edit in the transaction, the rollback, or a later edit |
+| `tsc --watch` started inside the transaction | Saw the edit; never saw the rollback or a later edit; its layer was deleted when it exited |
+| A new exec after each rollback | Always sees the reverted file |
+| One attempt (edit + typecheck), 8 vCPUs, 12 GiB | 1,909 ms warm; peak RSS 475 MB; VM footprint 402 MB idle, 1,074 MB after |
+| 8 attempts in sequence, each in its own transaction | 15.8 s |
+| 8 branches at once (3 runs) | `ws.branch` 1.5–2.3 ms; all done in 5.3–5.9 s; VM footprint 4.5–4.6 GB; each branch saw only its own edit |
+| 8 disk forks, 2 vCPUs and 2 GiB each (3 runs) | Fork 61–76 ms; all booted at 437–490 ms; all done at 6.1–6.2 s; 746–752 MB each, 6.0 GB in total |
+
+The VM in the transaction tests was 4 vCPUs and 4 GiB, not §11.2's 2 and 2 GiB, so jest had room.
