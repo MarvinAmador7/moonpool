@@ -1,0 +1,5 @@
+# wsfs C R, 2026-11-28 11:03:47, VM 4 vCPU 4096 MiB, runs x1.00
+C daemon ready after 9.8s: {"ready": true, "preImage": {"files": 496514, "bytes": 2334599143, "dirs": 27162}, "ms": 9750.71}
+## R C: 2 branches created in 16801.8 ms guest (16929 ms wall); one warm typecheck alone = 1975 ms
+  all 2 done in 2416 ms; marker lines each branch sees (1 = only its own edit): ['1', '1']; the trunk sees: 0; footprint=7323MB
+held the lock 34 s; vms left: 0

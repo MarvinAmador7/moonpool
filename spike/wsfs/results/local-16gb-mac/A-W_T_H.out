@@ -1,0 +1,25 @@
+# wsfs A W T H, 2026-11-28 10:16:00, VM 2 vCPU 2048 MiB, runs x0.20
+## W A: a watcher, an open descriptor and a working directory, all started before begin
+  watcher: first compile clean=True
+  edit after begin:      watcher reported the error=True
+  after begin + write of v1 by absolute path, the old process sees: PROBE fd=v1 rel=v1 abs=v1
+  rollback (36.2 ms):     watcher alive=True, reported clean again=True
+  after rollback, the old process sees: PROBE fd=v0 rel=v0 abs=v0   (v0 everywhere = it follows the revert)
+  a new exec sees the file reverted: True
+  edit after rollback:   watcher reported it=True
+  after a later write of v2, the old process sees: PROBE fd=v2 rel=v2 abs=v2
+## T A: 20 x (begin, 13 file changes, diff, rollback)
+begin    p50=9.29 p95=38.02 min=6.98 max=38.02 n=20
+diff     p50=13.87 p95=29.66 min=9.14 max=29.66 n=20 (entries 14)
+rollback p50=9.90 p95=15.75 min=5.86 max=15.75 n=20
+depth 41: begin of each: p50=11.98 p95=27.11 min=6.93 max=40.92 n=40; begin on top=12.56ms; typecheck warm: p50=20263.57 p95=20734.17 min=18726.66 max=20734.17 n=3
+rollback of 41 nested save points: guest=20.7ms (wall 161ms)
+after it: deep.* files and git status lines: 0 0
+commit of the build save point: guest=4.1ms {"tx": 63, "ms": 4.083}
+## H A: hard links from the bun cache (/work/.cache/bun) into the workspace
+  ln cache -> workspace: LINK_OK nlink=3
+  ln $HOME -> workspace: ln: failed to create hard link 'hl-home' => '/home/agent/.bashrc': Invalid cross-device link
+  reinstall: wall=25759ms written=0MB host disk +48MB; nlink of an installed file=2
+  bun install syscalls (calls, errors): linkat=302520(err linkat) openat=18939(err 780) write=28(err write) ioctl=60(err 60)
+
+[exited with code 0]

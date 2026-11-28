@@ -1,0 +1,27 @@
+# wsfs C T W H, 2026-11-28 10:55:28, VM 4 vCPU 4096 MiB, runs x1.00
+C daemon ready after 10.2s: {"ready": true, "preImage": {"files": 496514, "bytes": 2334599143, "dirs": 27162}, "ms": 10179.009}
+## T C: 100 x (begin, 13 file changes, diff, rollback)
+begin    p50=1.17 p95=1.55 min=0.94 max=4.70 n=100
+diff     p50=0.09 p95=0.10 min=0.08 max=0.15 n=100 (entries 14)
+rollback p50=1.18 p95=1.85 min=0.96 max=3.44 n=100
+depth 41: begin of each: p50=1.57 p95=1.94 min=1.30 max=6.82 n=40; begin on top=1.69ms; typecheck warm: p50=2032.09 p95=2106.02 min=2021.36 max=2106.02 n=3
+rollback of 41 nested save points: guest=47.2ms (wall 929ms)
+after it: deep.* files and git status lines: 0 0
+commit of the build save point: guest=2.2ms {"tx": 142, "ms": 2.154}
+C daemon ready after 10.2s: {"ready": true, "preImage": {"files": 496514, "bytes": 2334599143, "dirs": 27162}, "ms": 10165.654}
+## W C: a watcher, an open descriptor and a working directory, all started before begin
+  watcher: first compile clean=True
+  edit after begin:      watcher reported the error=True
+  after begin + write of v1 by absolute path, the old process sees: PROBE fd=v1 rel=v1 abs=v1
+  rollback (2.2 ms):     watcher alive=True, reported clean again=True
+  after rollback, the old process sees: PROBE fd=v0 rel=v0 abs=v0   (v0 everywhere = it follows the revert)
+  a new exec sees the file reverted: True
+  edit after rollback:   watcher reported it=True
+  after a later write of v2, the old process sees: PROBE fd=v2 rel=v2 abs=v2
+C daemon ready after 10.0s: {"ready": true, "preImage": {"files": 496514, "bytes": 2334599143, "dirs": 27162}, "ms": 9993.1}
+## H C: hard links from the bun cache (/work/.cache/bun) into the workspace
+  ln cache -> workspace: LINK_OK nlink=3
+  ln $HOME -> workspace: LINK_OK
+  reinstall: wall=1953ms written=0MB host disk +48MB; nlink of an installed file=2
+  bun install syscalls (calls, errors): linkat=302520(err linkat) openat=18937(err 781) write=28(err write) ioctl=60(err 60)
+held the lock 75 s; vms left: 0

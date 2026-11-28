@@ -651,6 +651,20 @@ Descriptor for `src/plugins/builtin/sandbox-moonpool.ts`:
 8. **Tools that ignore proxy variables.** No fix in v1.
 9. **Bus factor of the dependency chain:** Containerization's 0.x modules; our own kernel builds.
 10. **Overlay workspaces: two measured gaps** [T mini]. (a) A watcher or dev server doesn't follow the workspace across `begin` or `rollback`, because its watches stay on the old mount: `tsc --watch` started before a `begin` never saw an edit made in the transaction, one started inside never saw the rollback, and neither followed later edits. Nothing is killed, but such processes must be restarted, or rollback must revert files in place through one stable mount (not built). (b) Hard links can't cross from a cache outside the workspace into it (`EXDEV`), so `bun install` copies: a full reinstall of 302,520 files took 11.4 s inside a transaction against 1.2–2.4 s on plain ext4, and wrote 2.0 GB instead of 0.1–0.2 GB. Installs belong in the template, or the package cache must live inside the workspace. Both are open owner decisions.
+    **Spike on alternatives [T mini]** (`spike/wsfs/`, 4 vCPUs, 4 GiB, prototypes in Python run as guest root; warm medians). The shape that fixes both gaps is one mount that is never switched, with undo done as ordinary file operations in place:
+
+    | | Today (overlay layers) | A: btrfs subvolume + snapshots | B: one overlay + snapshots of its upper | C: flat XFS + fanotify journal |
+    |---|---|---|---|---|
+    | Watcher, open fd and cwd follow begin and rollback | No | Yes | Yes | Yes |
+    | Hard link from the cache | `EXDEV` | Works with the cache inside `/work` | Same as A | Works from anywhere on the disk |
+    | Full reinstall (1,214 ms on plain ext4) | 11,080 ms | 3,087 ms | 2,573 ms; 15,653 ms the first time | 1,643 ms |
+    | Typecheck / tests / build, ms | 1,928 / 23,713 / 4,240 | 2,027 / 23,642 / 4,323 | 2,029 / 23,757 / 4,355 | 2,053 / 23,670 / 4,387 |
+    | begin / diff / rollback, 13 files, ms | 1.8 / 0.14 / 8.0 | 3.6 / 6.2 / 4.8 | 0.8 / 0.29 / 2.3 | 1.2 / 0.09 / 1.2 |
+    | Same after a reinstall (~300k files), ms | 6.7 / 1,199 / 472 | 4.6 / 3,315 / 2,799 | 8,911 / 4,734 / 8,171 | 1.6 / 1,358 / 1,438 |
+    | 8 branches: create / all typechecks done | 6.2 ms / 5.5 s | 102 ms / 5.3 s | 0.7 ms / 5.5 s | 8.4 s each; the 7th filled the disk |
+    | Mechanism we own | 948 lines of Rust | 343 lines of Python prototype | 233 | 248, plus a daemon |
+
+    Recommended by the spike: **A**. It needs our own kernel (the Kata kernel has no btrfs; a build script and config are in `spike/wsfs/kernel/`, and that untrimmed kernel booted in about 0.7 s against 0.11–0.29 s), a btrfs root with `/work` as a subvolume, and package caches inside `/work`. On the same kernel btrfs costs about 1% over ext4 on typecheck, tests and build. Its weak points: on a full disk, a rollback after a refused begin reverts the files but cannot write its own state, and deleted snapshots give space back late; every begin and diff commits the filesystem (3–8 ms); the diff trusts stat. kill -9 during begin and rollback left the workspace intact; a power cut landing inside a rollback was not hit. B's costs grow with everything changed since open and never shrink; C has no cheap branches and keeps its journal in memory. Moving the cache inside today's overlay makes the reinstall worse (17–50 s), because each link copies the file up first. LayerFS (MIT, read in source at `f1359d0`, not run) is a FUSE filesystem over a content store under Docker with a mount per command and, in its own words, "no crash or power-loss durability"; its strength is disk space, which is none of our gaps, and a FUSE stand-in (fuse-overlayfs) took 125 s for the reinstall. Not tested: package managers other than bun, btrfs with many snapshots or long uptime, a Rust implementation's speed at 300k files. Open owner decision.
 11. **SSD wear from parking.** Each park writes the VM's resident memory (0.3–1 GB measured) [T mini]. Bounded by parking only when idle; needs a daily write budget.
 12. clonefile needing an fsync under `.cached` [U]; device nodes in Apple's EXT4 writer [U].
 

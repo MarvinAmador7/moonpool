@@ -1,0 +1,21 @@
+# wsfs ovl S T, 2026-11-28 10:30:06, VM 4 vCPU 4096 MiB, runs x1.00
+## S ovl: boot helper=239ms guest=109ms disk=2589MB
+ovl   typecheck cold=2305ms warm: p50=1927.76 p95=1974.79 min=1917.89 max=1974.79 n=5 cpu(med)=4528ms written(med)=0MB
+      steps (guest ms): begin med=1.24 | diff med=0.03 entries=0 | rollback med=5.1 max=7.9
+ovl   test      cold=26260ms warm: p50=23713.21 p95=23761.20 min=23618.23 max=23761.20 n=3 cpu(med)=25489ms written(med)=0MB
+      steps (guest ms): begin med=1.43 | diff med=0.09 entries=0 | rollback med=8.5 max=10.5
+ovl   build     cold=4404ms warm: p50=4239.93 p95=4525.18 min=4174.47 max=4525.18 n=5 cpu(med)=9672ms written(med)=0MB
+      steps (guest ms): begin med=3.55 | diff med=4.49 entries=3183 | rollback med=29.7 max=32.8
+ovl   reinstall cold=11652ms warm: p50=11080.41 p95=11638.95 min=9810.84 max=11638.95 n=3 cpu(med)=8714ms written(med)=2120MB
+      steps (guest ms): begin med=6.72 | diff med=1198.53 entries=302699 | rollback med=472.1 max=530.6
+ovl: after all rollbacks: tree sum and git status lines: 14ed54b9ce6284f0c5acb7c6c1bbd2d8 0
+ovl: footprint=4327MB disk allocated=4859MB
+## T ovl: 100 x (begin, 13 file changes, diff, rollback)
+begin    p50=1.79 p95=3.62 min=0.73 max=14.41 n=100
+diff     p50=0.14 p95=0.29 min=0.10 max=0.37 n=100 (entries 14)
+rollback p50=8.03 p95=11.12 min=3.19 max=12.17 n=100
+depth 41: begin of each: p50=3.47 p95=6.88 min=2.30 max=7.17 n=40; begin on top=4.57ms; typecheck warm: p50=1995.61 p95=2025.50 min=1995.07 max=2025.50 n=3
+rollback of 41 nested save points: guest=40.7ms (wall 69ms)
+after it: deep.* files and git status lines: 0 0
+commit of the build save point: guest=19.9ms {"changed": 3153, "flattened": true, "head": 1, "ms": 19.867, "name": "build", "tx": 143}
+held the lock 212 s; vms left: 0

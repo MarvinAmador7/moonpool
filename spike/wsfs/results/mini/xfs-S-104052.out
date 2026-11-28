@@ -1,0 +1,8 @@
+# wsfs xfs S, 2026-11-28 10:40:52, VM 4 vCPU 4096 MiB, runs x1.00
+## S xfs: boot helper=922ms guest=792ms disk=2790MB
+xfs   typecheck cold=2473ms warm: p50=2017.76 p95=2040.39 min=2010.20 max=2040.39 n=5 cpu(med)=4650ms written(med)=0MB
+xfs   test      cold=26411ms warm: p50=23529.45 p95=23638.47 min=23374.40 max=23638.47 n=3 cpu(med)=24976ms written(med)=0MB
+xfs   build     cold=4470ms warm: p50=4316.90 p95=4409.73 min=4292.76 max=4409.73 n=5 cpu(med)=9824ms written(med)=0MB
+xfs   reinstall cold=2467ms warm: p50=1148.89 p95=1162.68 min=1102.53 max=1162.68 n=3 cpu(med)=1663ms written(med)=0MB
+xfs: footprint=2418MB disk allocated=2785MB
+held the lock 144 s; vms left: 0

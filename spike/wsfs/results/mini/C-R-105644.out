@@ -1,0 +1,13 @@
+# wsfs C R, 2026-11-28 10:56:44, VM 4 vCPU 4096 MiB, runs x1.00
+C daemon ready after 10.0s: {"ready": true, "preImage": {"files": 496514, "bytes": 2334599143, "dirs": 27162}, "ms": 9954.31}
+Traceback (most recent call last):
+  File "/Users/mar/moonpool-spike/fs/wsfs/bench/wsbench.py", line 485, in <module>
+    {"T": part_t, "W": part_w, "H": part_h, "R": part_r, "F": part_f}[part](mode)
+  File "/Users/mar/moonpool-spike/fs/wsfs/bench/wsbench.py", line 354, in part_r
+    ms = sum(vm.proto("branch", b)["ms"] for b in names)
+  File "/Users/mar/moonpool-spike/fs/wsfs/bench/wsbench.py", line 354, in <genexpr>
+    ms = sum(vm.proto("branch", b)["ms"] for b in names)
+  File "/Users/mar/moonpool-spike/fs/wsfs/bench/wsbench.py", line 148, in proto
+    raise RuntimeError("%s %s: %s" % (script, args, json.dumps(r)[:900]))
+RuntimeError: wsc.py ('branch', 'b6'): {"error": "OSError: [Errno 28] No space left on device: '/.mpc/br/b6/repo/packages/ra-ui-materialui/node_modules/@mui/icons-material/MailOutlined.js'", "trace": "Traceback (most recent call last):\n  File \"/opt/wsfs/wsc.py\", line 223, in daemon\n    res = handle(j, req[\"verb\"], req.get(\"args\", []))\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/wsfs/wsc.py\", line 195, in handle\n    c = copy_tree(WS, \"%s/br/%s\" % (ST, args[0]))\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/wsfs/wslib.py\", line 130, in copy_tree\n    copy_tree(e.path, os.path.join(dst, e.name), link_from, c)\n  File \"/opt/wsfs/wslib.py\", line 130, in copy_tree\n    copy_tree(e.path, os.path.join(dst, e.name), link_from, c)\n  File \"/opt/wsfs/wslib.py\", line 130, in copy_tree\n    copy_tree(e.path, os.path.join(dst, e.name), link_from, c)\n  [Previous line repeated 4
+held the lock 78 s; vms left: 0

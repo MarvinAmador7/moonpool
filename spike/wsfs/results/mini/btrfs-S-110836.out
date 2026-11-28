@@ -1,0 +1,8 @@
+# wsfs btrfs S, 2026-11-28 11:08:36, VM 4 vCPU 4096 MiB, runs x1.00
+## S btrfs: boot helper=845ms guest=705ms disk=2594MB
+btrfs typecheck cold=2336ms warm: p50=1985.65 p95=2035.47 min=1974.76 max=2035.47 n=5 cpu(med)=4617ms written(med)=0MB
+btrfs test      cold=26012ms warm: p50=23729.33 p95=23801.09 min=23596.31 max=23801.09 n=3 cpu(med)=25825ms written(med)=0MB
+btrfs build     cold=4479ms warm: p50=4307.76 p95=4345.29 min=4270.36 max=4345.29 n=5 cpu(med)=9806ms written(med)=3MB
+btrfs reinstall cold=4663ms warm: p50=3035.65 p95=3120.48 min=3012.15 max=3120.48 n=3 cpu(med)=3807ms written(med)=0MB
+btrfs: footprint=2500MB disk allocated=2339MB
+held the lock 152 s; vms left: 0

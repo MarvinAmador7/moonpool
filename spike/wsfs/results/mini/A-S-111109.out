@@ -1,0 +1,13 @@
+# wsfs A S, 2026-11-28 11:11:09, VM 4 vCPU 4096 MiB, runs x1.00
+## S A: boot helper=826ms guest=699ms disk=2594MB
+A     typecheck cold=2337ms warm: p50=2026.85 p95=2044.79 min=2002.52 max=2044.79 n=5 cpu(med)=4615ms written(med)=0MB
+      steps (guest ms): begin med=3.39 | diff med=2.33 entries=0 | rollback med=3.0 max=3.2
+A     test      cold=26347ms warm: p50=23641.50 p95=23645.91 min=23512.58 max=23645.91 n=3 cpu(med)=25221ms written(med)=0MB
+      steps (guest ms): begin med=3.38 | diff med=5.38 entries=0 | rollback med=3.7 max=3.8
+A     build     cold=4476ms warm: p50=4322.67 p95=4614.12 min=4295.31 max=4614.12 n=5 cpu(med)=9798ms written(med)=3MB
+      steps (guest ms): begin med=3.54 | diff med=27.75 entries=3183 | rollback med=38.1 max=46.9
+A     reinstall cold=4319ms warm: p50=3087.17 p95=3114.53 min=3021.11 max=3114.53 n=3 cpu(med)=4164ms written(med)=0MB
+      steps (guest ms): begin med=4.63 | diff med=3314.69 entries=180 | rollback med=2799.4 max=2835.0
+A: after all rollbacks: tree sum and git status lines: 14ed54b9ce6284f0c5acb7c6c1bbd2d8 0
+A: footprint=3051MB disk allocated=2746MB
+held the lock 180 s; vms left: 0

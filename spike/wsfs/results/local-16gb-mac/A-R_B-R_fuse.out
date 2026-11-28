@@ -1,0 +1,7 @@
+  all 2 done in 17246 ms; marker lines each branch sees (1 = only its own edit): ['1', '1']; the trunk sees: 0; footprint=2190MB
+  all 2 done in 16464 ms; marker lines each branch sees (1 = only its own edit): ['1', '1']; the trunk sees: 0; footprint=2176MB
+fuse  typecheck cold=11510ms warm: p50=9586.00 p95=9586.00 min=9586.00 max=9586.00 n=1 cpu(med)=13506ms written(med)=0MB
+fuse  reinstall cold=808084ms warm: p50=822729.00 p95=822729.00 min=822729.00 max=822729.00 n=1 cpu(med)=700834ms written(med)=1MB
+fuse: footprint=2178MB disk allocated=2674MB
+
+[exited with code 0]

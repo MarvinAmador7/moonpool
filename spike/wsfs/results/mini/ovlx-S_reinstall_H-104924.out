@@ -1,0 +1,12 @@
+# wsfs ovlx S:reinstall H, 2026-11-28 10:49:24, VM 4 vCPU 4096 MiB, runs x1.00
+## S ovlx: boot helper=297ms guest=166ms disk=2790MB
+ovlx  reinstall cold=16474ms warm: p50=17046.12 p95=17990.00 min=15832.80 max=17990.00 n=3 cpu(med)=13206ms written(med)=728MB
+      steps (guest ms): begin med=5.37 | diff med=1611.70 entries=489184 | rollback med=483.3 max=513.9
+ovlx: after all rollbacks: tree sum and git status lines: 14ed54b9ce6284f0c5acb7c6c1bbd2d8 0
+ovlx: footprint=2818MB disk allocated=2608MB
+## H ovlx: hard links from the bun cache (/work/.cache/bun) into the workspace
+  ln cache -> workspace: LINK_OK nlink=2
+  ln $HOME -> workspace: ln: failed to create hard link 'hl-home' => '/home/agent/.bashrc': Invalid cross-device link
+  reinstall: wall=16176ms written=728.692MB host disk +956MB; nlink of an installed file=2
+  bun install syscalls (calls, errors): linkat=302520(err linkat) openat=18939(err 781) write=28(err write) ioctl=60(err 60)
+held the lock 113 s; vms left: 0

@@ -1,0 +1,14 @@
+# wsfs C S, 2026-11-28 10:52:32, VM 4 vCPU 4096 MiB, runs x1.00
+C daemon ready after 10.4s: {"ready": true, "preImage": {"files": 496514, "bytes": 2334599143, "dirs": 27162}, "ms": 10353.259}
+## S C: boot helper=312ms guest=182ms disk=2939MB
+C     typecheck cold=2317ms warm: p50=2052.65 p95=2112.14 min=2005.19 max=2112.14 n=5 cpu(med)=4667ms written(med)=0MB
+      steps (guest ms): begin med=1.44 | diff med=0.03 entries=0 | rollback med=1.0 max=1.5
+C     test      cold=26143ms warm: p50=23670.07 p95=23871.04 min=23592.49 max=23871.04 n=3 cpu(med)=26090ms written(med)=0MB
+      steps (guest ms): begin med=1.55 | diff med=0.03 entries=0 | rollback med=3.7 max=5.3
+C     build     cold=4556ms warm: p50=4386.92 p95=4403.18 min=4336.66 max=4403.18 n=5 cpu(med)=9863ms written(med)=0MB
+      steps (guest ms): begin med=1.67 | diff med=7.09 entries=3183 | rollback med=17.1 max=17.4
+C     reinstall cold=2367ms warm: p50=1642.94 p95=1739.83 min=1605.88 max=1739.83 n=3 cpu(med)=2627ms written(med)=0MB
+      steps (guest ms): begin med=1.63 | diff med=1357.69 entries=179 | rollback med=1438.2 max=1482.8
+C: after all rollbacks: tree sum and git status lines: 14ed54b9ce6284f0c5acb7c6c1bbd2d8 0
+C: footprint=2974MB disk allocated=2973MB
+held the lock 175 s; vms left: 0

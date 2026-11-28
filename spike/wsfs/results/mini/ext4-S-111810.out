@@ -1,0 +1,8 @@
+# wsfs ext4 S, 2026-11-28 11:18:10, VM 4 vCPU 4096 MiB, runs x1.00
+## S ext4: boot helper=922ms guest=791ms disk=2589MB
+ext4  typecheck cold=2362ms warm: p50=2008.65 p95=2028.94 min=1986.54 max=2028.94 n=5 cpu(med)=4617ms written(med)=0MB
+ext4  test      cold=26308ms warm: p50=23501.17 p95=23841.80 min=23467.51 max=23841.80 n=3 cpu(med)=25425ms written(med)=0MB
+ext4  build     cold=4663ms warm: p50=4298.55 p95=4377.14 min=4250.74 max=4377.14 n=5 cpu(med)=9810ms written(med)=0MB
+ext4  reinstall cold=2213ms warm: p50=1162.33 p95=1246.51 min=1146.20 max=1246.51 n=3 cpu(med)=1542ms written(med)=145MB
+ext4: footprint=2446MB disk allocated=2681MB
+held the lock 143 s; vms left: 0

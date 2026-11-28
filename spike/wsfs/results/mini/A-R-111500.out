@@ -1,0 +1,4 @@
+# wsfs A R, 2026-11-28 11:15:00, VM 4 vCPU 4096 MiB, runs x1.00
+## R A: 8 branches created in 102.0 ms guest (154 ms wall); one warm typecheck alone = 1965 ms
+  all 8 done in 5339 ms; marker lines each branch sees (1 = only its own edit): ['1', '1', '1', '1', '1', '1', '1', '1']; the trunk sees: 0; footprint=4782MB
+held the lock 11 s; vms left: 0

@@ -1,0 +1,15 @@
+# wsfs ovl W H, 2026-11-28 10:34:03, VM 4 vCPU 4096 MiB, runs x1.00
+## W ovl: a watcher, an open descriptor and a working directory, all started before begin
+  watcher: first compile clean=True
+  edit after begin:      watcher reported the error=False
+  after begin + write of v1 by absolute path, the old process sees: PROBE fd=v0 rel=v0 abs=v1
+  rollback (15.2 ms):     watcher alive=True, reported clean again=False
+  after rollback, the old process sees: PROBE fd=v0 rel=v0 abs=v0   (v0 everywhere = it follows the revert)
+  a new exec sees the file reverted: True
+  edit after rollback:   watcher reported it=False
+  after a later write of v2, the old process sees: PROBE fd=v0 rel=v0 abs=v2
+## H ovl: hard links from the bun cache (/home/agent/.bun/install/cache) into the workspace
+  ln cache -> workspace: ln: failed to create hard link 'hl-test' => '/home/agent/.bun/install/cache/typescript@5.9.3@@@1/lib/typescript.js': Invalid cross-device link
+  ln $HOME -> workspace: ln: failed to create hard link 'hl-home' => '/home/agent/.bashrc': Invalid cross-device link
+  reinstall: wall=11251ms written=2000.148MB host disk +2339MB; nlink of an installed file=1
+held the lock 139 s; vms left: 0

@@ -1,0 +1,17 @@
+# wsfs B F, 2026-11-28 10:30:26, VM 2 vCPU 2048 MiB, runs x0.20
+## F B
+  kill -9 during begin, then recover and begin again: killed:ok killed:ok done:ok done:ok done:ok done:ok done:ok done:ok done:ok done:ok
+  tree unchanged: True
+  rollback kill@0.15s(mid-way, 139 changed paths left) -> recover ok in 230ms -> intact=True
+  rollback kill@0.40s(mid-way, 986 changed paths left) -> recover ok in 780ms -> intact=True
+  rollback kill@0.80s(had finished, 0 changed paths left) -> recover ok in 0ms -> intact=True
+  rollback kill@1.50s(had finished, 0 changed paths left) -> recover ok in 0ms -> intact=True
+  power cut mid-rollback (rollback was running when the disk was cloned): the clone boots=True, 267 changed paths; recover: {"recovered": false, "ms": 0.001}; tree intact=False; kernel log: [    0.346756] XFS (vda): Starting recovery (logdev: internal)
+[    0.498734] XFS (vda): Ending recovery (logdev: internal)
+  ENOSPC: 5907087360 bytes (5.9 GB, 5.5 GiB) copied, 24.852 s, 238 MB/s | none            8.0G  8.0G  228K 100% /work | append_rc=0
+  begin on a full disk: {"tx": 2, "name": "when-full", "upperEntries": 20, "linked": 0, "cloned": 13, "ms": 107.78}
+  rollback of that save point: {"tx": 2, "reverted": 0, "unjournaled": false, "candidates": 0, "scanMs": 4.13, "dropMs": 0.46, "ms": 6.689}
+  rollback on a full disk: {"tx": 1, "reverted": 14, "unjournaled": false, "candidates": 14, "scanMs": 6.3, "dropMs": 0.1, "ms": 622.317}; tree intact=True; df: /dev/vda        8.0G  2.5G  5.6G  31% /
+  park 2396 ms, wake 1220 ms with a save point open: diff before=14 after=14; rollback 64.3 ms; tree intact=True
+
+[exited with code 0]

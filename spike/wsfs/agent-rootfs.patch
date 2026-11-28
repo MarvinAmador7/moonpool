@@ -1,0 +1,19 @@
+--- a/guest/agent/src/main.rs	2026-11-28 09:01:55
++++ b/guest/agent/src/main.rs	2026-11-28 09:32:07
+@@ -124,7 +124,15 @@
+         }
+         // discard: blocks the guest frees are freed in the host's sparse
+         // image too. noatime: reading the lower layers writes nothing.
+-        sys::mount(Some(DISK), ROOT, Some("ext4"), libc::MS_NOATIME, Some("discard"))?;
++        // spike/wsfs: the root may also be xfs or btrfs (first that mounts).
++        let mut last = None;
++        for fstype in ["ext4", "xfs", "btrfs"] {
++            match sys::mount(Some(DISK), ROOT, Some(fstype), libc::MS_NOATIME, Some("discard")) {
++                Ok(()) => { last = None; break; }
++                Err(e) => last = Some(e),
++            }
++        }
++        if let Some(e) = last { return Err(e); }
+         for (dir, mode) in [("proc", 0o555), ("sys", 0o555), ("dev", 0o755), ("run", 0o755), ("tmp", 0o1777), (".moonpool", 0o700)] {
+             let p = format!("{ROOT}/{dir}");
+             if fs::symlink_metadata(&p).is_err() {

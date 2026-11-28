@@ -1,0 +1,5 @@
+# wsfs fuse S:reinstall, 2026-11-28 11:04:22, VM 4 vCPU 4096 MiB, runs x0.01
+## S fuse: boot helper=319ms guest=193ms disk=2790MB
+fuse  reinstall cold=121760ms warm: p50=125364.00 p95=125364.00 min=125364.00 max=125364.00 n=1 cpu(med)=111891ms written(med)=2MB
+fuse: footprint=2811MB disk allocated=2769MB
+held the lock 253 s; vms left: 0

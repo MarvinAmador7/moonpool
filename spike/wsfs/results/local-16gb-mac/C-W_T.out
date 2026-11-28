@@ -1,0 +1,27 @@
+# wsfs C W T, 2026-11-28 10:09:25, VM 2 vCPU 2048 MiB, runs x0.20
+C daemon ready after 69.8s: {"ready": true, "preImage": {"files": 496514, "bytes": 2334599143, "dirs": 27162}, "ms": 69713.508}
+## W C: a watcher, an open descriptor and a working directory, all started before begin
+  watcher: first compile clean=True
+  edit after begin:      watcher reported the error=True
+  after begin + write of v1 by absolute path, the old process sees: PROBE fd=v1 rel=v1 abs=v1
+  rollback (5.8 ms):     watcher alive=True, reported clean again=True
+  after rollback, the old process sees: PROBE fd=v0 rel=v0 abs=v0   (v0 everywhere = it follows the revert)
+  a new exec sees the file reverted: True
+  edit after rollback:   watcher reported it=True
+  after a later write of v2, the old process sees: PROBE fd=v2 rel=v2 abs=v2
+C daemon ready after 73.2s: {"ready": true, "preImage": {"files": 496514, "bytes": 2334599143, "dirs": 27162}, "ms": 73054.612}
+## T C: 20 x (begin, 13 file changes, diff, rollback)
+begin    p50=2.75 p95=161.31 min=1.14 max=161.31 n=20
+diff     p50=0.14 p95=1.16 min=0.12 max=1.16 n=20 (entries 14)
+rollback p50=4.97 p95=15.23 min=1.45 max=15.23 n=20
+depth 41: begin of each: p50=4.15 p95=108.41 min=1.88 max=159.53 n=40; begin on top=52.78ms; typecheck warm: p50=15940.53 p95=17146.27 min=15272.26 max=17146.27 n=3
+rollback of 41 nested save points: guest=179.5ms (wall 1983ms)
+after it: deep.* files and git status lines: 0 0
+commit of the build save point: guest=26.1ms {"tx": 62, "ms": 26.138}
+0a0bff0c7cba7348f48113d6589f468858b3182e4069cd49ca54f23db648fa14  arch/arm64/boot/Image
+built linux-6.18.56 in 851 s: 32655872 bytes
+build.log
+config
+Image
+
+[exited with code 0]

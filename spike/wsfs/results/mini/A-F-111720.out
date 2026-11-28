@@ -1,0 +1,14 @@
+# wsfs A F, 2026-11-28 11:17:20, VM 4 vCPU 4096 MiB, runs x1.00
+## F A
+  kill -9 during begin, then recover and begin again: killed:ok done:ok done:ok done:ok done:ok done:ok done:ok done:ok done:ok done:ok
+  tree unchanged: True
+  rollback kill@0.04s(mid-way, 1204 changed paths left) -> recover ok in 40ms -> intact=True
+  rollback kill@0.05s(mid-way, 0 changed paths left) -> recover ok in 19ms -> intact=True
+  rollback kill@0.06s(mid-way, 0 changed paths left) -> recover ok in 17ms -> intact=True
+  rollback kill@0.20s(had finished, 0 changed paths left) -> recover ok in 0ms -> intact=True
+  power cut mid-rollback (rollback had finished when the disk was cloned): the clone boots=True, 0 changed paths; recover: {"recovered": false, "orphans": [], "ms": 0.037}; tree intact=True; kernel log: [    0.695995] BTRFS info (device vda): start tree-log replay
+  ENOSPC: 6361796608 bytes (6.4 GB, 5.9 GiB) copied, 11.132 s, 571 MB/s | -               8.0G  7.8G   64K 100% /work | append_rc=1
+  begin on a full disk: {"error": "{\"error\": \"begin refused: [Errno 28] No space left on device\", \"ms\": 5.66}\n"}
+  rollback on a full disk: se None)\n                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/wsfs/wsa.py\", line 306, in rollback\n    save(SNAP + \"/state.json\", s)\n  File \"/opt/wsfs/wslib.py\", line 161, in save\n    with open(tmp, \"w\") as f:\nOSError: [Errno 28] No space left on device\n"}; tree intact=False; df: /dev/vda        8.0G  7.8G   64K 100% /
+  park 434 ms, wake 234 ms with a save point open: diff before=14 after=14; rollback 6.0 ms; tree intact=True
+held the lock 46 s; vms left: 0
