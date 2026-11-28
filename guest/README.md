@@ -64,6 +64,8 @@ ws.log {ws}                         -> {log: [{id, name, parent, at, changed, ki
 ws.branch {ws, count | names, name?} -> {branches: [{id, name}], trunk, parent}
 ws.export {ws, tx?, since?}         -> {base, entries, deleted, bytes}, type-4 frames, {event: "end", bytes}
 ws.apply {ws, branch?, force?} + type-4 frames, an empty one last -> {entries, deleted, bytes}
+  (files lose setuid and setgid; sparse members are written in full; a member that is not a file,
+   a directory or a symlink, or an entry count that differs from the manifest, is an error)
 ```
 
 A transaction or branch is named by its id or by the name it was given; a name means the newest live one with that name.

@@ -199,23 +199,34 @@ pub fn apply(conn: &mut Conn, id: &Value, p: WsParams, t0: f64) -> R<()> {
             }
             unsafe { libc::fchownat(dfd, name_c.as_ptr(), uid, gid, libc::AT_SYMLINK_NOFOLLOW) };
             set_times(dfd, Some(&name_c), mtime);
-        } else if kind.is_file() {
+        } else if kind.is_file() || kind.is_gnu_sparse() {
+            // A sparse member reads back as its full contents, holes as zeros.
             remove_at(dfd, name)?;
             let fd = sys::openat(dfd, &name_c, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW, 0o600)?;
             let mut f = File::from(fd);
             bytes += io::copy(&mut entry, &mut f)?;
             unsafe {
                 libc::fchown(f.as_raw_fd(), uid, gid);
-                libc::fchmod(f.as_raw_fd(), mode as libc::mode_t);
+                // Never setuid or setgid: a patch must not hand its files another user's rights.
+                libc::fchmod(f.as_raw_fd(), (mode & 0o1777) as libc::mode_t);
             }
             set_times(f.as_raw_fd(), None, mtime);
         } else {
-            continue;
+            return Err(Fail::bad(format!(
+                "the patch holds '{}', which is neither a file, a directory nor a symlink; nothing ws.export writes looks like that",
+                path.display()
+            )));
         }
         entries += 1;
     }
     drop(archive);
     input.drain()?;
+    if entries != manifest.entries {
+        return Err(Fail::bad(format!(
+            "the patch's manifest lists {} entries and its archive held {entries}; the stream is damaged or was not written by ws.export",
+            manifest.entries
+        )));
+    }
     conn.ok(id, json!({ "entries": entries, "deleted": deleted, "bytes": bytes, "ms": sys::round3(sys::mono_ms() - t0) }))?;
     Ok(())
 }
