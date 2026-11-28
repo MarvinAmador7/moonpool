@@ -505,6 +505,8 @@ public actor VM {
         phases["restore"] = step.ms
         step = Stopwatch()
         try await machine.resume()
+        // The saved state holds the balloon as the park left it; give the guest its memory back.
+        if options.balloonBeforePark { await machine.setBalloonTarget(record.info.memory.max.bytes) }
         phases["resume"] = step.ms
         step = Stopwatch()
         let agent = makeAgent(record, kernel: kernel, machine: machine)
