@@ -1,0 +1,212 @@
+import Foundation
+import Moonpool
+import MoonpoolWire
+
+public struct HelperConfig: Sendable {
+  /// Reported in `hello`.
+  public var version = "0.1.0"
+  /// Exit after this long with no VM running and no request in flight. `nil` never exits.
+  public var idleExit: Duration? = .seconds(120)
+  /// How often VMs past their `deleteAt` are swept (SPEC §6).
+  public var sweepInterval: Duration = .seconds(60)
+
+  public init() {}
+}
+
+/// The helper's socket server (SPEC §3.2): a Unix socket at `<home>/run/moonpool.sock`, mode 0600 in a
+/// 0700 directory. The pool it serves already holds the home's lock.
+public final class HelperServer: Sendable {
+  public static let capabilities = ["saveRestore", "balloon", "diskFork", "checkpoint", "workspace", "copyOutToFile"]
+
+  let pool: Moonpool
+  let config: HelperConfig
+  private struct State {
+    var listener: Int32 = -1
+    var stopped = false
+    var active = 0
+    var lastActivity = Stopwatch()
+    var execs: [String: any ExecSession] = [:]
+    var nextExec: UInt64 = 1
+    var connections: [ObjectIdentifier: FrameChannel] = [:]
+    var stopWaiters: [CheckedContinuation<String, Never>] = []
+    var stopReason: String?
+    var background: [Task<Void, Never>] = []
+  }
+  private let state = Locked(State())
+  let idem = IdemCache()
+
+  public init(pool: Moonpool, config: HelperConfig = .init()) {
+    self.pool = pool
+    self.config = config
+  }
+
+  public var socketPath: String { pool.socketPath }
+
+  /// Binds the socket and starts serving. Returns at once.
+  public func start() throws {
+    let fd = try UnixSocket.listen(path: pool.socketPath)
+    state.withLock { $0.listener = fd }
+    let thread = Thread { [weak self] in
+      while true {
+        let client = accept(fd, nil, nil)
+        if client < 0 {
+          if errno == EINTR { continue }
+          return  // the listener was closed
+        }
+        guard let self else {
+          close(client)
+          return
+        }
+        UnixSocket.setCloseOnExec(client)
+        let channel = FrameChannel(fd: client, label: "client")
+        Task { await Connection(server: self, channel: channel).run() }
+      }
+    }
+    thread.name = "moonpoold.accept"
+    thread.start()
+
+    let sweeper = Task { [weak self] in
+      while !Task.isCancelled {
+        guard let self else { return }
+        _ = await self.pool.gc()
+        try? await Task.sleep(for: self.config.sweepInterval)
+      }
+    }
+    var tasks = [sweeper]
+    if let idle = config.idleExit {
+      tasks.append(
+        Task { [weak self] in
+          while !Task.isCancelled {
+            try? await Task.sleep(for: min(idle / 4, .seconds(1)))
+            guard let self else { return }
+            let quiet = self.state.withLock { $0.active == 0 && $0.lastActivity.ms >= Double(idle / .milliseconds(1)) }
+            if quiet && self.pool.runningCount == 0 {
+              await self.stop(reason: "idle")
+              return
+            }
+          }
+        })
+    }
+    state.withLock { $0.background = tasks }
+  }
+
+  /// Stops serving: closes the socket and every connection, and stops every running VM. Disks stay.
+  public func stop(reason: String) async {
+    let (listener, connections, execs, tasks, already) = state.withLock { state -> (Int32, [FrameChannel], [any ExecSession], [Task<Void, Never>], Bool) in
+      let already = state.stopped
+      state.stopped = true
+      defer {
+        state.listener = -1
+        state.background = []
+      }
+      return (state.listener, Array(state.connections.values), Array(state.execs.values), state.background, already)
+    }
+    guard !already else { return }
+    for task in tasks { task.cancel() }
+    if listener >= 0 {
+      shutdown(listener, SHUT_RDWR)
+      close(listener)
+    }
+    unlink(pool.socketPath)
+    for exec in execs { exec.abort() }
+    for connection in connections { connection.close() }
+    await pool.haltAll(reason: "the helper is stopping (\(reason))")
+    let waiters = state.withLock { state -> [CheckedContinuation<String, Never>] in
+      state.stopReason = reason
+      defer { state.stopWaiters = [] }
+      return state.stopWaiters
+    }
+    for waiter in waiters { waiter.resume(returning: reason) }
+  }
+
+  /// Returns the reason once the server has stopped.
+  public func waitUntilStopped() async -> String {
+    await withCheckedContinuation { continuation in
+      let reason = state.withLock { state -> String? in
+        if let reason = state.stopReason { return reason }
+        state.stopWaiters.append(continuation)
+        return nil
+      }
+      if let reason { continuation.resume(returning: reason) }
+    }
+  }
+
+  // MARK: Bookkeeping for connections
+
+  func began(_ channel: FrameChannel) -> Bool {
+    state.withLock { state in
+      guard !state.stopped else { return false }
+      state.connections[ObjectIdentifier(channel)] = channel
+      return true
+    }
+  }
+
+  func ended(_ channel: FrameChannel) {
+    state.withLock { $0.connections[ObjectIdentifier(channel)] = nil }
+  }
+
+  /// Counts a request as in flight, so the idle timer leaves the helper alone until it ends.
+  func track<T>(_ body: () async throws -> T) async rethrows -> T {
+    state.withLock { $0.active += 1 }
+    defer {
+      state.withLock { state in
+        state.active -= 1
+        state.lastActivity = Stopwatch()
+      }
+    }
+    return try await body()
+  }
+
+  func register(_ session: any ExecSession) -> String {
+    state.withLock { state in
+      let id = "x-\(state.nextExec)"
+      state.nextExec += 1
+      state.execs[id] = session
+      return id
+    }
+  }
+
+  func unregister(_ id: String) { state.withLock { $0.execs[id] = nil } }
+
+  func exec(_ id: String) throws -> any ExecSession {
+    guard let session = state.withLock({ $0.execs[id] }) else {
+      throw WireError(.notFound, "no running exec with id \(id.prefix(40))", hint: "it may have ended; its exit event says how")
+    }
+    return session
+  }
+}
+
+/// Remembers the reply to each `idemKey` while the helper lives, so a retried call is not done twice.
+/// `vm.create` and `template.create` are also remembered in the ledger, across restarts.
+actor IdemCache {
+  private struct Entry {
+    var method: String
+    var task: Task<JSONValue, any Error>
+  }
+  private var entries: [String: Entry] = [:]
+  private var order: [String] = []
+  private let limit = 4096
+
+  func run(key: String?, method: String, _ body: @escaping @Sendable () async throws -> JSONValue) async throws -> JSONValue {
+    guard let key else { return try await body() }
+    guard !key.isEmpty, key.utf8.count <= 128 else { throw WireError(.invalid, "idemKey must be 1 to 128 bytes") }
+    if let entry = entries[key] {
+      guard entry.method == method else {
+        throw WireError(.invalid, "idemKey \(key) was already used for \(entry.method)", hint: "use a new key for each operation")
+      }
+      return try await entry.task.value
+    }
+    let task = Task { try await body() }
+    entries[key] = Entry(method: method, task: task)
+    order.append(key)
+    if order.count > limit { entries[order.removeFirst()] = nil }
+    do {
+      return try await task.value
+    } catch {
+      // A failed call may be retried with the same key.
+      entries[key] = nil
+      order.removeAll { $0 == key }
+      throw error
+    }
+  }
+}

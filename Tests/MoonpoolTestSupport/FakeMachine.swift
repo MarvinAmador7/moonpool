@@ -1,0 +1,115 @@
+import Foundation
+import Moonpool
+import MoonpoolWire
+
+/// A hypervisor that runs nothing. It records what was asked of it and fails where a test tells it to,
+/// so the lifecycle state machine and its fallbacks (SPEC §4.2) can be tested without the entitlement.
+public final class FakeHypervisor: Sendable {
+  public struct Behavior: Sendable {
+    public var failStart = false
+    public var failSave = false
+    public var failRestore = false
+  }
+
+  public let behavior = Locked(Behavior())
+  public let log = Locked<[String]>([])
+  private let stopHandlers = Locked<[@Sendable (String?) -> Void]>([])
+
+  public init() {}
+
+  package var factory: MachineFactory {
+    { [self] config in
+      log.withLock { $0.append(config.machineIdentifier == nil ? "create" : "create-with-identifier") }
+      stopHandlers.withLock { $0.append(config.onStop) }
+      return FakeMachine(hypervisor: self, config: config)
+    }
+  }
+
+  /// The newest machine's guest powers off by itself.
+  public func guestStops(_ reason: String? = nil) {
+    stopHandlers.withLock { $0.last }?(reason)
+  }
+
+  public var calls: [String] { log.withLock { $0 } }
+}
+
+final class FakeMachine: MachineBackend {
+  let hypervisor: FakeHypervisor
+  let machineIdentifier: Data
+  let statePath = Locked<String?>(nil)
+
+  init(hypervisor: FakeHypervisor, config: MachineConfig) {
+    self.hypervisor = hypervisor
+    machineIdentifier = config.machineIdentifier ?? Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+  }
+
+  private func note(_ call: String) { hypervisor.log.withLock { $0.append(call) } }
+
+  func start() async throws {
+    note("start")
+    if hypervisor.behavior.withLock({ $0.failStart }) { throw WireError(.internal, "fake: start failed") }
+  }
+  func pause() async throws { note("pause") }
+  func resume() async throws { note("resume") }
+  func saveState(to url: URL) async throws {
+    note("save")
+    if hypervisor.behavior.withLock({ $0.failSave }) { throw WireError(.internal, "fake: the screen is locked") }
+    try Data("fake-state".utf8).write(to: url)
+  }
+  func restoreState(from url: URL) async throws {
+    note("restore")
+    if hypervisor.behavior.withLock({ $0.failRestore }) { throw WireError(.internal, "fake: state rejected") }
+    guard FileManager.default.fileExists(atPath: url.path) else { throw WireError(.internal, "fake: no state file") }
+  }
+  func stop() async throws { note("stop") }
+  func connect(port: UInt32) async throws -> Int32 { throw WireError(.unavailable, "fake: no vsock") }
+  func setBalloonTarget(_ bytes: UInt64) async { note("balloon") }
+  func hostPid() async -> pid_t? { nil }
+}
+
+/// A Moonpool home in a temporary directory, with one kernel bundle, one template, a fake hypervisor and a
+/// fake agent. Removed when released.
+public final class Sandbox: Sendable {
+  public let home: URL
+  public let agent: FakeAgent
+  public let hypervisor = FakeHypervisor()
+  public let pool: Moonpool
+
+  public init(options: MoonpoolOptions = MoonpoolOptions(), template: String = "base") async throws {
+    home = Self.scratch().appendingPathComponent("mp-home-\(UUID().uuidString.prefix(8))")
+    let kernel = home.appendingPathComponent("kernel/6.18.56")
+    try FileManager.default.createDirectory(at: kernel, withIntermediateDirectories: true)
+    try Data("not a kernel".utf8).write(to: kernel.appendingPathComponent("Image"))
+    try Data("not an initramfs".utf8).write(to: kernel.appendingPathComponent("initramfs.cpio"))
+    let agent = try FakeAgent()
+    self.agent = agent
+    pool = try Moonpool(home: home, options: options, machineFactory: hypervisor.factory, transport: { _ in agent.transport })
+    let hypervisor = hypervisor
+    agent.onShutdown.withLock { $0 = { hypervisor.guestStops() } }
+    let disk = home.appendingPathComponent("seed.img")
+    try Self.sparseFile(disk, size: 8 << 20)
+    try await pool.createTemplate(template, from: .disk(disk))
+  }
+
+  deinit { try? FileManager.default.removeItem(at: home) }
+
+  /// Where tests keep their files. `MOONPOOL_TEST_SCRATCH` overrides the system temporary directory.
+  public static func scratch() -> URL {
+    if let path = ProcessInfo.processInfo.environment["MOONPOOL_TEST_SCRATCH"] {
+      try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+      return URL(fileURLWithPath: path)
+    }
+    return FileManager.default.temporaryDirectory
+  }
+
+  public static func sparseFile(_ url: URL, size: Int) throws {
+    FileManager.default.createFile(atPath: url.path, contents: Data("moonpool test disk".utf8))
+    let handle = try FileHandle(forWritingTo: url)
+    try handle.truncate(atOffset: UInt64(size))
+    try handle.close()
+  }
+
+  public func makeVM(_ name: String = "vm", memoryMb: UInt64 = 512, idemKey: String? = nil) async throws -> VM {
+    try await pool.create(VMSpec(name: name, source: .template("base"), cpus: 1, memory: Memory(max: .mib(memoryMb)), idemKey: idemKey))
+  }
+}

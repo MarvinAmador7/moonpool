@@ -1,0 +1,4 @@
+.build/
+.swiftpm/
+*.vzstate
+.DS_Store

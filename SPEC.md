@@ -161,10 +161,11 @@ A vsock connection held open across a park is reset: the guest's blocked `read` 
 
 ```
 run/moonpool.sock, moonpoold.lock
-kernel/<version>/Image, initramfs.cpio
+kernel/<version>/Image, initramfs.cpio, meta.json  # meta: cmdline, agent, port
 templates/<name>/disk.img, meta.json            # read-only after creation
 vms/<id>/disk.img                               # clonefile of a template or VM
-vms/<id>/state.vzstate, machine-id, meta.json   # state only while parked
+vms/<id>/state.vzstate, machine-id, meta.json   # state only while parked; machine-id is VZ's identifier
+vms/<id>/console.log                            # capped at 8 MiB per boot
 vms/<id>/checkpoints/<name>/disk.img[, state.vzstate]
 ledger.json                                     # ids, idem keys, labels, deleteAt
 ```
@@ -220,7 +221,7 @@ public actor VM {
 }
 public struct ExecOptions: Sendable { var env: [String: String]; var cwd: String?; var user: String?
   var tty: TTY?; var stdin: Bool; var timeout: Duration?; var killGroup = true }
-public final class Process: Sendable {
+public final class GuestProcess: Sendable {                    // not `Process`: that shadows Foundation's
   public let stdout: AsyncThrowingStream<Data, Error>           // raw bytes
   public let stderr: AsyncThrowingStream<Data, Error>
   public func write(_ d: Data) async throws; public func closeStdin() async throws
@@ -238,6 +239,20 @@ public final class Process: Sendable {
 - First frame on every connection: `hello {sdk, protocol: {min, max}}` → `{helper, protocol, capabilities}`. Capabilities include `saveRestore`, `fork`, `balloon`, `tlsTerminate`.
 - Methods: `template.create|list|delete`, `vm.create|boot|fork|checkpoint|rollback|park|wake|pause|resume|setEgress|stats|destroy|list|extendTtl`, `exec.start|signal|resize|closeStdin`, `copy.in|out`, `bundle.in|out`, `secret.set|list|delete`, `capacity.get`, `gc.run`.
 - Error codes: `not_found`, `invalid`, `unsupported`, `no_capacity`, `timeout`, `unavailable`, `vm_lost`, `internal`. Every mutating method takes an `idemKey`.
+
+As implemented in `Sources/` (helper skeleton, run against the real agent in VMs on this Mac [T]):
+
+- `id` is an unsigned integer. `protocol` in the hello reply is the one version chosen; no overlap fails with `unsupported`.
+- An event is `{event, ...}` with no `id`. A connection gets events only if its hello had `events: true`.
+- Every result carries `ms: {helper, guest?, guestRoundTrip?, phases?}`, so a benchmark can separate helper, transport and guest time. `ws.*` return the agent's answer under `result`.
+- `exec.start` replies `{exec}` once the process runs, then type 2–3 frames, then the exit event of §3.5. A failure after the reply is `{id, error}` in place of the exit event. `copy.in {vm, path, mode, size}` is followed by exactly `size` bytes; `copy.out` with `dest` makes the helper write the file itself (`O_EXCL|O_NOFOLLOW`, mode 0600).
+- `vm.park` → `{vm, parked, reason?}` and `vm.wake` → `{vm, woke, reason?}`, where the value is `memory` or `disk`.
+- `idemKey`: `vm.create` and `template.create` keys are in the ledger and survive a restart; other keys replay while the helper lives; `exec.start` and the copies don't deduplicate.
+- The agent's error codes map onto the socket's: `bad_request`, `exists`, `invalid_state`, `exec_failed` → `invalid`; `unknown_method`, `unsupported_protocol` → `unsupported`; `no_rootfs` → `unavailable`; `io`, `handshake_failed` → `internal`.
+- The helper sends `handshake` after every cold boot too, with the generation unchanged, because the guest clock starts at the epoch [T].
+- Capabilities returned today: `saveRestore`, `balloon`, `diskFork`, `checkpoint`, `workspace`, `copyOutToFile`. Added: `vm.ping`.
+- Answering `unsupported` for now: `bundle.in|out`, `secret.*`, `verify.run`, `vm.manifest`, `vm.output`, `egress.request`, live fork, memory checkpoints, OCI templates. `vm.setEgress` accepts only an empty rule list.
+- Verified through the socket [T]: the guest sees exactly five virtio devices (console, block, vsock, entropy, balloon) and only `lo`; `kill -9` of the helper gives `vm_lost` and the VM boots again from its disk; a second helper on one home is refused; a helper without the entitlement prints the re-sign command and exits.
 
 ### 3.3 TypeScript SDK
 

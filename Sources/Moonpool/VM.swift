@@ -1,0 +1,902 @@
+import Foundation
+
+/// Fans VM events out to whoever subscribed.
+final class EventHub: Sendable {
+  private let subscribers = Locked<[UUID: AsyncStream<VMEvent>.Continuation]>([:])
+
+  func subscribe() -> AsyncStream<VMEvent> {
+    let id = UUID()
+    let (stream, continuation) = AsyncStream.makeStream(of: VMEvent.self, bufferingPolicy: .bufferingNewest(1024))
+    subscribers.withLock { $0[id] = continuation }
+    continuation.onTermination = { [subscribers] _ in subscribers.withLock { $0[id] = nil } }
+    return stream
+  }
+
+  func emit(_ event: VMEvent) {
+    let targets = subscribers.withLock { Array($0.values) }
+    for target in targets { target.yield(event) }
+  }
+}
+
+/// What every VM of one `Moonpool` shares.
+final class PoolContext: Sendable {
+  let store: Store
+  let options: MoonpoolOptions
+  let machineFactory: MachineFactory
+  /// Tests replace the vsock transport with one that reaches a fake agent.
+  let transportOverride: (@Sendable (VMInfo) -> GuestTransport)?
+  let hub = EventHub()
+  let vms = Locked<[String: VM]>([:])
+  /// Held for as long as this pool lives.
+  let lock: HomeLock?
+
+  init(store: Store, options: MoonpoolOptions, machineFactory: @escaping MachineFactory, transportOverride: (@Sendable (VMInfo) -> GuestTransport)?, lock: HomeLock?) {
+    self.lock = lock
+    self.store = store
+    self.options = options
+    self.machineFactory = machineFactory
+    self.transportOverride = transportOverride
+  }
+}
+
+/// Counts one request against its VM until it ends, so a park cannot cut it (SPEC §4.1).
+final class InflightToken: Sendable {
+  private let ended = Locked(false)
+  private let onEnd: @Sendable () -> Void
+
+  init(onEnd: @escaping @Sendable () -> Void) { self.onEnd = onEnd }
+  deinit { end() }
+
+  func end() {
+    let first = ended.withLock { flag -> Bool in
+      defer { flag = true }
+      return !flag
+    }
+    if first { onEnd() }
+  }
+}
+
+/// An exec session that releases its VM's in-flight count when it ends.
+final class TrackedExecSession: ExecSession, Sendable {
+  private let base: any ExecSession
+  private let token: InflightToken
+
+  init(base: any ExecSession, token: InflightToken) {
+    self.base = base
+    self.token = token
+  }
+
+  func next() async throws -> ExecEvent {
+    do {
+      let event = try await base.next()
+      if case .exit = event { token.end() }
+      return event
+    } catch {
+      token.end()
+      throw error
+    }
+  }
+  func write(_ data: Data) async throws { try await base.write(data) }
+  func closeStdin() async throws { try await base.closeStdin() }
+  func signal(_ signal: Int32) async throws { try await base.signal(signal) }
+  func resize(cols: Int, rows: Int) async throws { try await base.resize(cols: cols, rows: rows) }
+  func abort() {
+    base.abort()
+    token.end()
+  }
+}
+
+/// One VM: its disk, its machine while it runs, and the agent inside it.
+///
+/// Lifecycle calls (boot, park, wake, pause, resume, checkpoint, rollback, destroy) run one at a time.
+/// Execs and copies run concurrently while the VM is running.
+public actor VM {
+  public nonisolated let id: VMID
+  private let context: PoolContext
+  private var machine: (any MachineBackend)?
+  private var agent: (any GuestAgent)?
+  private var state: VMState
+  private let inflightCount = Locked(0)
+  private var machineEpoch = 0
+  /// Set when the guest stops while a lifecycle call is in progress; that call decides what it means.
+  private var stoppedDuringTransition: String?
+  private var destroyed = false
+
+  private var locked = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  init(record: VMRecord, context: PoolContext) {
+    id = VMID(record.info.id)
+    self.context = context
+    state = record.info.state
+  }
+
+  // MARK: Plumbing
+
+  private var store: Store { context.store }
+  private var options: MoonpoolOptions { context.options }
+
+  private func exclusive<T: Sendable>(_ body: () async throws -> T) async throws -> T {
+    if locked {
+      await withCheckedContinuation { waiters.append($0) }
+    } else {
+      locked = true
+    }
+    defer {
+      // A guest that stopped during the call and was not dealt with by it is dealt with now.
+      if let why = stoppedDuringTransition, machine != nil, state == .running || state == .paused {
+        machine = nil
+        agent = nil
+        stoppedDuringTransition = nil
+        store.release(id.rawValue)
+        setState(.stopped, reason: why)
+      }
+      if waiters.isEmpty { locked = false } else { waiters.removeFirst().resume() }
+    }
+    guard !destroyed else { throw Store.noVM(id.rawValue) }
+    return try await body()
+  }
+
+  private func record() throws -> VMRecord {
+    guard !destroyed, let record = store.record(id.rawValue) else { throw Store.noVM(id.rawValue) }
+    return record
+  }
+
+  /// The VM as the ledger has it, with the state as it is right now.
+  public var info: VMInfo {
+    get throws {
+      var info = try record().info
+      info.state = state
+      if state != .parked { info.parked = nil }
+      return info
+    }
+  }
+
+  /// Transitional states live in memory; the ledger only ever holds a state a restart can act on.
+  private func setState(_ new: VMState, parked: ParkKind? = nil, reason: String? = nil, change: ((inout VMRecord) -> Void)? = nil) {
+    state = new
+    switch new {
+    case .stopped, .running, .paused, .parked:
+      _ = try? store.update(id.rawValue) { record in
+        record.info.state = new
+        record.info.parked = new == .parked ? parked : nil
+        change?(&record)
+      }
+    case .booting, .parking, .waking:
+      break
+    }
+    context.hub.emit(VMEvent(event: "vm.state", vm: id.rawValue, state: new, parked: new == .parked ? parked : nil, reason: reason))
+  }
+
+  private func machineConfig(_ record: VMRecord, kernel: KernelBundle, identifier: Data?) -> MachineConfig {
+    machineEpoch += 1
+    stoppedDuringTransition = nil
+    let epoch = machineEpoch
+    return MachineConfig(
+      kernel: kernel.image, initramfs: kernel.initramfs, cmdline: kernel.cmdline, cpus: record.info.cpus,
+      memoryBytes: record.info.memory.max.bytes, disk: store.disk(id.rawValue), consoleLog: store.consoleLog(id.rawValue),
+      consoleLogCap: options.consoleLogCap, machineIdentifier: identifier,
+      onStop: { [weak self] reason in
+        Task { await self?.machineStopped(reason: reason, epoch: epoch) }
+      })
+  }
+
+  private func makeAgent(_ record: VMRecord, kernel: KernelBundle, machine: any MachineBackend) -> any GuestAgent {
+    let transport =
+      context.transportOverride?(record.info)
+      ?? GuestTransport { try await machine.connect(port: kernel.port) }
+    switch kernel.agent {
+    case .moonpool: return FramedGuestAgent(transport: transport)
+    case .spikeLine: return SpikeLineAgent(transport: transport)
+    }
+  }
+
+  private func machineStopped(reason: String?, epoch: Int) {
+    guard epoch == machineEpoch, machine != nil else { return }
+    let why = reason ?? "the guest powered off"
+    if locked {
+      stoppedDuringTransition = why
+      return
+    }
+    guard state == .running || state == .paused else { return }
+    machine = nil
+    agent = nil
+    store.release(id.rawValue)
+    setState(.stopped, reason: why)
+  }
+
+  private func discardMachine() async {
+    if let machine { try? await machine.stop() }
+    machine = nil
+    agent = nil
+    machineEpoch += 1
+    stoppedDuringTransition = nil
+  }
+
+  private func ms(_ duration: Duration) -> Int { Int(duration / .milliseconds(1)) }
+
+  /// Polls `hello` until the agent answers, the guest stops or the time runs out.
+  private func waitForAgent(_ agent: any GuestAgent, timeout: Duration) async throws -> GuestWire.HelloResult {
+    let watch = Stopwatch()
+    let limit = Double(ms(timeout))
+    var last: any Error = MoonpoolError(.timeout, "no attempt was made")
+    while true {
+      if let stopped = stoppedDuringTransition {
+        throw MoonpoolError(
+          .unavailable, "the guest stopped before its agent answered: \(stopped)",
+          hint: "its console is at \(store.consoleLog(id.rawValue).path)")
+      }
+      do {
+        return try await agent.hello(timeoutMs: max(50, min(2000, Int(limit - watch.ms))))
+      } catch let error as MoonpoolError where error.code == .unsupported {
+        throw error  // a protocol mismatch will not fix itself
+      } catch {
+        last = error
+      }
+      guard watch.ms < limit else {
+        throw MoonpoolError(
+          .timeout, "the agent did not answer within \(Int(limit)) ms (last error: \(last))",
+          hint: "its console is at \(store.consoleLog(id.rawValue).path)")
+      }
+      try? await Task.sleep(for: .milliseconds(2))
+    }
+  }
+
+  private func requireRunning() throws -> any GuestAgent {
+    let record = try record()
+    if state == .running, let agent { return agent }
+    let name = "VM \(id) (\(record.info.name))"
+    switch state {
+    case .parked:
+      throw MoonpoolError(.unavailable, "\(name) is parked", hint: "wake it with vm.wake")
+    case .paused:
+      throw MoonpoolError(.unavailable, "\(name) is paused", hint: "resume it with vm.resume")
+    case .stopped where record.info.lost:
+      throw MoonpoolError(
+        .vmLost, "\(name) was running when the helper stopped; its processes are gone and its disk is intact",
+        hint: "boot it again with vm.boot")
+    case .stopped:
+      throw MoonpoolError(.unavailable, "\(name) is not running", hint: "boot it with vm.boot")
+    case .booting, .parking, .waking, .running:
+      throw MoonpoolError(.unavailable, "\(name) is \(state.rawValue)", hint: "wait for the transition to finish and try again")
+    }
+  }
+
+  /// The count is behind a lock, not on the actor, so it drops the instant a request ends: a caller that
+  /// awaits an exec and then parks must not find its own exec still counted.
+  private func takeToken() -> InflightToken {
+    let counter = inflightCount
+    counter.withLock { $0 += 1 }
+    return InflightToken { counter.withLock { $0 = max(0, $0 - 1) } }
+  }
+
+  private var inflight: Int { inflightCount.withLock { $0 } }
+
+  private func requireQuiet(_ what: String) throws {
+    guard inflight == 0 else {
+      throw MoonpoolError(
+        .unavailable, "cannot \(what) VM \(id): \(inflight) request\(inflight == 1 ? " is" : "s are") in flight",
+        hint: "open vsock connections do not survive it; wait for the execs and copies to end, or signal them")
+    }
+  }
+
+  // MARK: Boot
+
+  /// Cold boot. Returns when the agent answers.
+  @discardableResult
+  public func boot() async throws -> LifecycleResult {
+    try await exclusive {
+      let watch = Stopwatch()
+      let record = try record()
+      switch state {
+      case .running:
+        return LifecycleResult(info: try info, ms: Timing(helper: watch.ms))
+      case .paused:
+        throw MoonpoolError(.invalid, "VM \(id) is paused, not stopped", hint: "resume it with vm.resume")
+      case .parked where record.info.parked == .memory:
+        throw MoonpoolError(
+          .invalid, "VM \(id) is parked with its memory", hint: "wake it with vm.wake; a boot would discard its processes")
+      case .stopped, .parked:
+        break
+      case .booting, .parking, .waking:
+        throw MoonpoolError(.internal, "VM \(id) is \(state.rawValue) outside a lifecycle call")
+      }
+      var timing = try await coldBoot()
+      timing.helper = watch.ms
+      return LifecycleResult(info: try info, ms: timing)
+    }
+  }
+
+  private func coldBoot() async throws -> Timing {
+    let record = try record()
+    let kernel = try store.kernel(record.info.kernel)
+    try store.reserve(id.rawValue, memory: record.info.memory, cpus: record.info.cpus)
+    let previous = (state, record.info.parked)
+    setState(.booting)
+    var phases: [String: Double] = [:]
+    do {
+      var watch = Stopwatch()
+      let machine = try await context.machineFactory(machineConfig(record, kernel: kernel, identifier: nil))
+      self.machine = machine
+      try store.writePrivate(machine.machineIdentifier, to: store.machineIdentifierFile(id.rawValue))
+      phases["config"] = watch.ms
+      watch = Stopwatch()
+      try await machine.start()
+      phases["start"] = watch.ms
+      watch = Stopwatch()
+      let agent = makeAgent(record, kernel: kernel, machine: machine)
+      let hello = try await waitForAgent(agent, timeout: options.bootTimeout)
+      phases["agent"] = watch.ms
+      if hello.rootfs == false {
+        throw MoonpoolError(
+          .unavailable, "the agent could not mount the VM's disk as its root filesystem: \(hello.rootfsError ?? "no reason given")",
+          hint: "the template must be a raw ext4 image; its console is at \(store.consoleLog(id.rawValue).path)")
+      }
+      // The guest has no clock source of its own at boot (it starts at the epoch), and no identity yet.
+      // The handshake of §4.4 sets both; with the generation unchanged it is not a restore.
+      watch = Stopwatch()
+      try await agent.handshake(handshake(record, generation: record.info.generation), timeoutMs: ms(options.handshakeTimeout))
+      phases["handshake"] = watch.ms
+      self.agent = agent
+      setState(.running) { $0.info.lost = false }
+      return Timing(guest: hello.bootMs, phases: phases)
+    } catch {
+      await discardMachine()
+      store.release(id.rawValue)
+      setState(previous.0, parked: previous.1, reason: "boot failed")
+      throw error
+    }
+  }
+
+  // MARK: Park and wake (SPEC §4.2)
+
+  /// Saves the VM and stops it. `.memory` keeps its processes; `.disk` means the state could not be saved,
+  /// the VM was shut down cleanly and a wake will be a cold boot.
+  @discardableResult
+  public func park() async throws -> LifecycleResult {
+    try await exclusive {
+      let watch = Stopwatch()
+      let record = try record()
+      if state == .parked {
+        return LifecycleResult(info: try info, kind: record.info.parked, ms: Timing(helper: watch.ms))
+      }
+      guard state == .running, let machine, let agent else { _ = try requireRunning(); throw MoonpoolError(.internal, "unreachable") }
+      try requireQuiet("park")
+      setState(.parking)
+      var phases: [String: Double] = [:]
+      var step = Stopwatch()
+      let callMs = ms(options.callTimeout)
+
+      // 1. Sync and freeze, so the disk is consistent at the instant of the pause.
+      do {
+        try await agent.freeze(timeoutMs: callMs)
+      } catch {
+        setState(.running, reason: "park failed")
+        throw error
+      }
+      phases["freeze"] = step.ms
+
+      // 2. Squeeze, for a smaller state file.
+      if options.balloonBeforePark {
+        step = Stopwatch()
+        await machine.setBalloonTarget(record.info.memory.floor.bytes)
+        await settleFootprint(machine)
+        phases["balloon"] = step.ms
+      }
+
+      // 3. Pause, save, fsync, stop.
+      step = Stopwatch()
+      do {
+        try await machine.pause()
+      } catch {
+        try? await agent.thaw(timeoutMs: callMs)
+        setState(.running, reason: "park failed")
+        throw error
+      }
+      phases["pause"] = step.ms
+
+      let stateFile = store.stateFile(id.rawValue)
+      let temporary = stateFile.appendingPathExtension("tmp")
+      try? FileManager.default.removeItem(at: stateFile)
+      try? FileManager.default.removeItem(at: temporary)
+      var kind = ParkKind.memory
+      var fallback: String?
+      step = Stopwatch()
+      do {
+        try await machine.saveState(to: temporary)
+        chmod(temporary.path, 0o600)
+        guard rename(temporary.path, stateFile.path) == 0 else {
+          throw MoonpoolError(.internal, "cannot move the state file into place")
+        }
+      } catch {
+        // 5. The state cannot be saved here (locked screen, unsupported device). Shut down cleanly instead.
+        kind = .disk
+        fallback = "\(error)"
+        try? FileManager.default.removeItem(at: temporary)
+      }
+      phases["save"] = step.ms
+
+      step = Stopwatch()
+      if kind == .disk {
+        if (try? await machine.resume()) != nil {
+          try? await agent.thaw(timeoutMs: callMs)
+          try? await agent.shutdown(timeoutMs: callMs)
+          if agent.powersOff { await waitForGuestStop(.seconds(5)) }
+        }
+      }
+      Self.fsyncFile(store.disk(id.rawValue))
+      await discardMachine()
+      phases["stop"] = step.ms
+
+      store.release(id.rawValue)
+      setState(.parked, parked: kind, reason: fallback)
+      return LifecycleResult(info: try info, kind: kind, fallbackReason: fallback, ms: Timing(helper: watch.ms, phases: phases))
+    }
+  }
+
+  private func settleFootprint(_ machine: any MachineBackend) async {
+    guard let pid = await machine.hostPid() else { return }
+    var last = HostProcess.physFootprint(pid: pid) ?? 0
+    for _ in 0..<20 {
+      try? await Task.sleep(for: .milliseconds(100))
+      let now = HostProcess.physFootprint(pid: pid) ?? 0
+      // Settled: less than 1% and less than 4 MiB of change in 100 ms.
+      if last >= now, last - now < max(4 << 20, last / 100) { return }
+      last = now
+    }
+  }
+
+  private func waitForGuestStop(_ limit: Duration) async {
+    let watch = Stopwatch()
+    while stoppedDuringTransition == nil, watch.ms < Double(ms(limit)) {
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+  }
+
+  private static func fsyncFile(_ url: URL) {
+    let fd = open(url.path, O_RDONLY | O_CLOEXEC)
+    guard fd >= 0 else { return }
+    fsync(fd)
+    close(fd)
+  }
+
+  /// Brings a parked VM back. `kind` says how: `.memory` restored its processes, `.disk` was a cold boot.
+  @discardableResult
+  public func wake() async throws -> LifecycleResult {
+    try await exclusive {
+      let watch = Stopwatch()
+      let record = try record()
+      switch state {
+      case .running:
+        return LifecycleResult(info: try info, ms: Timing(helper: watch.ms))
+      case .parked:
+        break
+      case .stopped:
+        throw MoonpoolError(.invalid, "VM \(id) is stopped, not parked", hint: "boot it with vm.boot")
+      case .paused:
+        throw MoonpoolError(.invalid, "VM \(id) is paused, not parked", hint: "resume it with vm.resume")
+      case .booting, .parking, .waking:
+        throw MoonpoolError(.internal, "VM \(id) is \(state.rawValue) outside a lifecycle call")
+      }
+      if record.info.parked != .memory {
+        var timing = try await coldBoot()
+        timing.helper = watch.ms
+        return LifecycleResult(info: try info, kind: .disk, ms: timing)
+      }
+
+      let kernel = try store.kernel(record.info.kernel)
+      try store.reserve(id.rawValue, memory: record.info.memory, cpus: record.info.cpus)
+      setState(.waking)
+      let stateFile = store.stateFile(id.rawValue)
+      let generation = record.info.generation + 1
+      var phases: [String: Double] = [:]
+      do {
+        var step = Stopwatch()
+        guard let identifier = try? Data(contentsOf: store.machineIdentifierFile(id.rawValue)) else {
+          throw MoonpoolError(.internal, "the machine identifier of the saved state is missing")
+        }
+        let machine = try await context.machineFactory(machineConfig(record, kernel: kernel, identifier: identifier))
+        self.machine = machine
+        phases["config"] = step.ms
+        step = Stopwatch()
+        try await machine.restoreState(from: stateFile)
+        phases["restore"] = step.ms
+        step = Stopwatch()
+        try await machine.resume()
+        phases["resume"] = step.ms
+        step = Stopwatch()
+        let agent = makeAgent(record, kernel: kernel, machine: machine)
+        _ = try await waitForAgent(agent, timeout: options.handshakeTimeout)
+        try await agent.handshake(handshake(record, generation: generation), timeoutMs: ms(options.handshakeTimeout))
+        phases["handshake"] = step.ms
+        self.agent = agent
+        // The disk moves on from here; the state must never be paired with it again (SPEC §4.1).
+        try? FileManager.default.removeItem(at: stateFile)
+        setState(.running) { $0.info.generation = generation }
+        return LifecycleResult(info: try info, kind: .memory, ms: Timing(helper: watch.ms, phases: phases))
+      } catch {
+        // 6. The state was rejected or the agent did not come back. Cold boot from the same disk.
+        let reason = "\(error)"
+        await discardMachine()
+        try? FileManager.default.removeItem(at: stateFile)
+        setState(.parked, parked: .disk, reason: reason)
+        do {
+          var timing = try await coldBoot()
+          timing.helper = watch.ms
+          timing.phases = (timing.phases ?? [:]).merging(phases.mapKeys { "failed." + $0 }) { first, _ in first }
+          return LifecycleResult(info: try info, kind: .disk, fallbackReason: reason, ms: timing)
+        } catch {
+          store.release(id.rawValue)
+          throw error
+        }
+      }
+    }
+  }
+
+  private func handshake(_ record: VMRecord, generation: UInt64) -> GuestWire.Handshake {
+    GuestWire.Handshake(
+      generation: generation, fork: false, entropy: Self.entropy(), wallClock: (Date().timeIntervalSince1970 * 1000).rounded(),
+      identity: .init(hostname: record.info.name, machineId: record.guestMachineId))
+  }
+
+  private static func entropy() -> String {
+    var generator = SystemRandomNumberGenerator()
+    return Data((0..<64).map { _ in UInt8.random(in: 0...255, using: &generator) }).base64EncodedString()
+  }
+
+  // MARK: Pause and resume
+
+  @discardableResult
+  public func pause() async throws -> LifecycleResult {
+    try await exclusive {
+      let watch = Stopwatch()
+      if state == .paused { return LifecycleResult(info: try info, ms: Timing(helper: watch.ms)) }
+      guard state == .running, let machine else { _ = try requireRunning(); throw MoonpoolError(.internal, "unreachable") }
+      try await machine.pause()
+      setState(.paused)
+      return LifecycleResult(info: try info, ms: Timing(helper: watch.ms))
+    }
+  }
+
+  @discardableResult
+  public func resume() async throws -> LifecycleResult {
+    try await exclusive {
+      let watch = Stopwatch()
+      if state == .running { return LifecycleResult(info: try info, ms: Timing(helper: watch.ms)) }
+      guard state == .paused, let machine else {
+        throw MoonpoolError(.invalid, "VM \(id) is \(state.rawValue), not paused", hint: state == .parked ? "wake it with vm.wake" : "boot it with vm.boot")
+      }
+      try await machine.resume()
+      setState(.running)
+      return LifecycleResult(info: try info, ms: Timing(helper: watch.ms))
+    }
+  }
+
+  // MARK: Destroy
+
+  /// Stops the VM and deletes its disk, state and ledger entry. Idempotent.
+  public func destroy() async throws {
+    if destroyed { return }
+    _ = try? await exclusive {
+      await discardMachine()
+      store.release(id.rawValue)
+      try? store.remove(id.rawValue)
+      destroyed = true
+      state = .stopped
+      context.vms.withLock { $0[id.rawValue] = nil }
+      context.hub.emit(VMEvent(event: "vm.state", vm: id.rawValue, state: .stopped, parked: nil, reason: "destroyed"))
+    }
+  }
+
+  /// Stops a running VM without saving anything, for the helper's own exit. The disk stays.
+  func halt(reason: String) async {
+    _ = try? await exclusive {
+      guard machine != nil else { return }
+      if state == .running, let agent { try? await agent.freeze(timeoutMs: 2000) }
+      await discardMachine()
+      store.release(id.rawValue)
+      setState(.stopped, reason: reason)
+    }
+  }
+
+  // MARK: Lifetime
+
+  /// Moves `deleteAt` to `seconds` from now. `nil` removes it.
+  public func extendTTL(_ seconds: Double?) throws -> VMInfo {
+    _ = try record()
+    if let seconds, !(seconds >= 0 && seconds <= 10 * 365 * 86400) {
+      throw MoonpoolError(.invalid, "deleteAfterSeconds must be between 0 and ten years")
+    }
+    try store.update(id.rawValue) { $0.info.deleteAt = seconds.map { Date().addingTimeInterval($0) } }
+    return try info
+  }
+
+  // MARK: Exec
+
+  /// Starts a process in the guest and returns the session that streams it.
+  public func execSession(_ request: ExecRequest) async throws -> any ExecSession {
+    let agent = try requireRunning()
+    let token = takeToken()
+    do {
+      return TrackedExecSession(base: try await agent.exec(request), token: token)
+    } catch {
+      token.end()
+      throw error
+    }
+  }
+
+  public func exec(_ argv: [String], _ options: ExecOptions = .init()) async throws -> GuestProcess {
+    GuestProcess(session: try await execSession(options.request(argv: argv)))
+  }
+
+  /// Runs a process to its end and returns both streams, each cut at `cap` bytes.
+  public func run(_ argv: [String], _ options: ExecOptions = .init(), cap: Int = 1 << 20) async throws -> ExecResult {
+    let watch = Stopwatch()
+    var options = options
+    options.outputCap = options.outputCap ?? cap
+    let session = try await execSession(options.request(argv: argv))
+    var stdout = Data()
+    var stderr = Data()
+    while true {
+      switch try await session.next() {
+      case .started: continue
+      case .stdout(let data): stdout.append(data)
+      case .stderr(let data): stderr.append(data)
+      case .exit(let status):
+        return ExecResult(
+          status: status, stdout: stdout, stderr: stderr,
+          ms: Timing(helper: watch.ms, guest: status.cost?.wallMs, guestRoundTrip: watch.ms))
+      }
+    }
+  }
+
+  // MARK: Agent calls
+
+  /// One request to the agent and its JSON reply. The reply is guest data: at most one frame, untrusted.
+  public func guestCall(_ method: String, _ params: JSONValue = [:]) async throws -> (result: JSONValue, ms: Timing) {
+    let watch = Stopwatch()
+    let agent = try requireRunning()
+    let token = takeToken()
+    defer { token.end() }
+    let reply = try await agent.call(method, params, timeoutMs: ms(options.callTimeout))
+    return (reply.result, Timing(helper: watch.ms, guest: reply.guestMs, guestRoundTrip: reply.roundTripMs))
+  }
+
+  // MARK: Copy
+
+  /// Writes exactly `size` bytes from `source` to `path` in the guest.
+  @discardableResult
+  public func copyIn(size: UInt64, to path: String, mode: UInt16 = 0o644, source: @Sendable () async throws -> Data?) async throws -> Timing {
+    let watch = Stopwatch()
+    guard !path.isEmpty, path.utf8.count <= 4096 else { throw MoonpoolError(.invalid, "the guest path must be 1 to 4096 bytes") }
+    let agent = try requireRunning()
+    let token = takeToken()
+    defer { token.end() }
+    let reply = try await agent.copyIn(path: path, mode: mode & 0o7777, size: size, source: source, timeoutMs: ms(options.callTimeout))
+    return Timing(helper: watch.ms, guest: reply.guestMs, guestRoundTrip: reply.roundTripMs)
+  }
+
+  @discardableResult
+  public func copyIn(_ data: Data, to path: String, mode: UInt16 = 0o644) async throws -> Timing {
+    let sent = Locked(false)
+    return try await copyIn(size: UInt64(data.count), to: path, mode: mode) {
+      sent.withLock { done -> Data? in
+        defer { done = true }
+        return done ? nil : data
+      }
+    }
+  }
+
+  /// Streams a guest file's bytes into `sink`. The host resolves no path: it only receives bytes.
+  @discardableResult
+  public func copyOut(_ path: String, maxBytes: UInt64? = nil, sink: @Sendable (Data) async throws -> Void) async throws -> (bytes: UInt64, ms: Timing) {
+    let watch = Stopwatch()
+    guard !path.isEmpty, path.utf8.count <= 4096 else { throw MoonpoolError(.invalid, "the guest path must be 1 to 4096 bytes") }
+    let agent = try requireRunning()
+    let token = takeToken()
+    defer { token.end() }
+    let done = try await agent.copyOut(path: path, maxBytes: maxBytes ?? options.copyOutCap, sink: sink)
+    return (done.bytes, Timing(helper: watch.ms, guest: done.guestMs, guestRoundTrip: done.roundTripMs))
+  }
+
+  /// Copies a guest file into a new host file that the caller chose. The file is created with
+  /// `O_EXCL | O_NOFOLLOW` and mode `mode`; nothing of the guest file but its bytes is carried over
+  /// (SPEC §5.3, rule 4). A failed copy removes the file.
+  @discardableResult
+  public func copyOut(_ path: String, to destination: URL, mode: UInt16 = 0o600, maxBytes: UInt64? = nil) async throws -> (bytes: UInt64, ms: Timing) {
+    let fd = try HostFile.createExclusive(path: destination.path, mode: mode_t(mode))
+    defer { close(fd) }
+    do {
+      return try await copyOut(path, maxBytes: maxBytes) { data in
+        try HostFile.writeAll(fd: fd, data)
+      }
+    } catch {
+      unlink(destination.path)
+      throw error
+    }
+  }
+
+  /// A call whose answer is a JSON result and a stream of bytes (`ws.export`).
+  public func guestStream(_ method: String, _ params: JSONValue, maxBytes: UInt64? = nil, sink: @Sendable (Data) async throws -> Void) async throws -> (result: JSONValue, bytes: UInt64, ms: Timing) {
+    let watch = Stopwatch()
+    let agent = try requireRunning()
+    let token = takeToken()
+    defer { token.end() }
+    let done = try await agent.stream(method, params, maxBytes: maxBytes ?? options.copyOutCap, sink: sink)
+    return (done.result, done.bytes, Timing(helper: watch.ms, guest: done.result["ms"]?.doubleValue, guestRoundTrip: done.roundTripMs))
+  }
+
+  // MARK: Disk snapshots
+
+  /// Runs `body` while the disk image is consistent and not changing: directly when the VM is stopped or
+  /// parked, and inside freeze + pause when it runs (SPEC §4.3, disk-only fork).
+  func withQuiescedDisk<T: Sendable>(_ what: String, _ body: (URL) throws -> T) async throws -> T {
+    try await exclusive {
+      _ = try record()
+      let disk = store.disk(id.rawValue)
+      switch state {
+      case .stopped, .parked:
+        return try body(disk)
+      case .running:
+        guard let machine, let agent else { throw MoonpoolError(.internal, "a running VM has no machine") }
+        try requireQuiet(what)
+        let callMs = ms(options.callTimeout)
+        try await agent.freeze(timeoutMs: callMs)
+        do {
+          try await machine.pause()
+        } catch {
+          try? await agent.thaw(timeoutMs: callMs)
+          throw error
+        }
+        let result = Result { try body(disk) }
+        try await machine.resume()
+        try await agent.thaw(timeoutMs: callMs)
+        return try result.get()
+      case .paused:
+        throw MoonpoolError(.invalid, "cannot \(what) a paused VM: its filesystem was not synced", hint: "resume it first")
+      case .booting, .parking, .waking:
+        throw MoonpoolError(.internal, "VM \(id) is \(state.rawValue) outside a lifecycle call")
+      }
+    }
+  }
+
+  /// A named clone of the disk under the VM's directory.
+  @discardableResult
+  public func checkpoint(_ name: String, memory: Bool = false) async throws -> Timing {
+    let watch = Stopwatch()
+    try Store.validateName(name, what: "checkpoint")
+    guard !memory else {
+      throw MoonpoolError(.unsupported, "checkpoints with memory are not supported yet", hint: "take a disk checkpoint, or park the VM")
+    }
+    let directory = store.checkpointDirectory(id.rawValue, name)
+    guard !FileManager.default.fileExists(atPath: directory.path) else {
+      throw MoonpoolError(.invalid, "VM \(id) already has a checkpoint named \(name)", hint: "checkpoint names are unique per VM")
+    }
+    let store = store
+    try await withQuiescedDisk("checkpoint") { disk in
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      do {
+        try store.cloneDisk(from: disk, to: directory.appendingPathComponent("disk.img"))
+      } catch {
+        try? FileManager.default.removeItem(at: directory)
+        throw error
+      }
+    }
+    return Timing(helper: watch.ms)
+  }
+
+  public func checkpoints() throws -> [String] {
+    _ = try record()
+    let directory = store.vmDirectory(id.rawValue).appendingPathComponent("checkpoints")
+    return ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).sorted()
+  }
+
+  /// Puts the disk back to a checkpoint. A running VM is stopped and booted again: its processes are gone.
+  @discardableResult
+  public func rollback(to name: String) async throws -> LifecycleResult {
+    try Store.validateName(name, what: "checkpoint")
+    return try await exclusive {
+      let watch = Stopwatch()
+      _ = try record()
+      let saved = store.checkpointDirectory(id.rawValue, name).appendingPathComponent("disk.img")
+      guard FileManager.default.fileExists(atPath: saved.path) else {
+        let known = (try? checkpoints()) ?? []
+        throw MoonpoolError(
+          .notFound, "VM \(id) has no checkpoint named \(name)",
+          hint: known.isEmpty ? "it has no checkpoints" : "checkpoints: \(known.joined(separator: ", "))")
+      }
+      let wasRunning = state == .running || state == .paused
+      if wasRunning { try requireQuiet("roll back") }
+      await discardMachine()
+      store.release(id.rawValue)
+      // Memory saved before the rollback belongs to a disk that is about to be replaced.
+      try? FileManager.default.removeItem(at: store.stateFile(id.rawValue))
+      let disk = store.disk(id.rawValue)
+      let replacement = disk.appendingPathExtension("rollback")
+      try? FileManager.default.removeItem(at: replacement)
+      try store.cloneDisk(from: saved, to: replacement)
+      guard rename(replacement.path, disk.path) == 0 else {
+        throw MoonpoolError(.internal, "cannot replace the disk of VM \(id)")
+      }
+      setState(.stopped, reason: "rolled back to \(name)")
+      var timing = Timing()
+      if wasRunning { timing = try await coldBoot() }
+      timing.helper = watch.ms
+      return LifecycleResult(info: try info, ms: timing)
+    }
+  }
+
+  // MARK: Stats
+
+  public func stats() async throws -> VMStats {
+    _ = try record()
+    let sizes = HostProcess.fileSizes(store.disk(id.rawValue))
+    var stats = VMStats(state: state, diskAllocatedBytes: sizes?.allocated ?? 0, diskLogicalBytes: sizes?.logical ?? 0)
+    stats.stateBytes = HostProcess.fileSizes(store.stateFile(id.rawValue))?.logical
+    if let machine, let pid = await machine.hostPid() {
+      stats.hostFootprintBytes = HostProcess.physFootprint(pid: pid)
+    }
+    if state == .running, let agent {
+      stats.guest = try? await agent.call("stats", [:], timeoutMs: 2000).result
+    }
+    return stats
+  }
+}
+
+extension GuestAgent {
+  /// Whether `shutdown` makes the guest power off. The stand-in only syncs.
+  var powersOff: Bool { self is FramedGuestAgent }
+}
+
+extension Dictionary {
+  func mapKeys<K: Hashable>(_ transform: (Key) -> K) -> [K: Value] {
+    Dictionary<K, Value>(map { (transform($0.key), $0.value) }, uniquingKeysWith: { first, _ in first })
+  }
+}
+
+/// A process in the guest, with its output as two streams (SPEC §3.1 calls this `Process`).
+///
+/// The streams buffer without bound when nobody reads them. For backpressure, use `VM.execSession`.
+public final class GuestProcess: Sendable {
+  public let stdout: AsyncThrowingStream<Data, any Error>
+  public let stderr: AsyncThrowingStream<Data, any Error>
+  private let session: any ExecSession
+  private let pump: Task<ExitStatus, any Error>
+
+  init(session: any ExecSession) {
+    self.session = session
+    let (stdout, out) = AsyncThrowingStream.makeStream(of: Data.self, throwing: (any Error).self)
+    let (stderr, err) = AsyncThrowingStream.makeStream(of: Data.self, throwing: (any Error).self)
+    self.stdout = stdout
+    self.stderr = stderr
+    pump = Task {
+      do {
+        while true {
+          switch try await session.next() {
+          case .started: continue
+          case .stdout(let data): out.yield(data)
+          case .stderr(let data): err.yield(data)
+          case .exit(let status):
+            out.finish()
+            err.finish()
+            return status
+          }
+        }
+      } catch {
+        out.finish(throwing: error)
+        err.finish(throwing: error)
+        throw error
+      }
+    }
+  }
+
+  deinit { session.abort() }
+
+  public func write(_ data: Data) async throws { try await session.write(data) }
+  public func closeStdin() async throws { try await session.closeStdin() }
+  public func signal(_ signal: Int32) async throws { try await session.signal(signal) }
+  public func resize(cols: Int, rows: Int) async throws { try await session.resize(cols: cols, rows: rows) }
+
+  /// The exit status, with the byte counts per stream.
+  public func wait() async throws -> ExitStatus { try await pump.value }
+}

@@ -1,0 +1,176 @@
+import Foundation
+
+/// The in-process library: a store of templates and VMs under one home directory.
+///
+/// The process that uses it needs the `com.apple.security.virtualization` entitlement to boot a VM.
+/// Everything else (templates, clones, the ledger) works without it.
+public actor Moonpool {
+  let context: PoolContext
+  public nonisolated let home: URL
+
+  /// - Parameter home: the store's directory, `~/.moonpool` by default. It must be on APFS.
+  ///
+  /// One process owns a home at a time: this takes `run/moonpoold.lock` and fails with `unavailable` when
+  /// another process (a helper, usually) holds it.
+  public init(home: URL? = nil, options: MoonpoolOptions = .init()) throws {
+    try self.init(home: home, options: options, machineFactory: VZMachine.factory, transport: nil, lock: true)
+  }
+
+  /// For tests: a hypervisor and an agent transport of the caller's choosing, and the lock optional so a
+  /// test can open a home a second time, as a restarted helper would.
+  package init(
+    home: URL?, options: MoonpoolOptions, machineFactory: @escaping MachineFactory,
+    transport: (@Sendable (VMInfo) -> GuestTransport)?, lock: Bool = false
+  ) throws {
+    let home = (home ?? Store.defaultHome).standardizedFileURL
+    // The lock comes first: opening the store rewrites the ledger, which only the owner may do.
+    let held = lock ? try HomeLock(home: home) : nil
+    let store = try Store(home: home, options: options)
+    context = PoolContext(store: store, options: options, machineFactory: machineFactory, transportOverride: transport, lock: held)
+    self.home = store.home
+    var table: [String: VM] = [:]
+    for record in store.records() { table[record.info.id] = VM(record: record, context: context) }
+    context.vms.withLock { $0 = table }
+  }
+
+  public nonisolated var socketPath: String { context.store.socketPath }
+  public nonisolated var lockPath: String { context.store.lockPath }
+
+  /// VMs that were running when the previous owner of this home died (`vm.lost`).
+  public nonisolated var lostAtStart: [VMID] { context.store.lostAtStart.map { VMID($0) } }
+
+  /// State changes of every VM, from now on.
+  public nonisolated func events() -> AsyncStream<VMEvent> { context.hub.subscribe() }
+
+  // MARK: Templates
+
+  @discardableResult
+  public func createTemplate(_ name: String, from source: TemplateSource, idemKey: String? = nil) async throws -> TemplateInfo {
+    let store = context.store
+    if let idemKey {
+      try Store.validateIdemKey(idemKey)
+      if try store.idemTarget(key: idemKey, method: "template.create") == name, let existing = try? store.template(name) {
+        return existing
+      }
+    }
+    let created = try await makeTemplate(name, from: source)
+    if let idemKey { try store.recordIdem(key: idemKey, method: "template.create", target: name) }
+    return created
+  }
+
+  private func makeTemplate(_ name: String, from source: TemplateSource) async throws -> TemplateInfo {
+    let store = context.store
+    switch source {
+    case .disk(let url):
+      return try store.createTemplate(name, disk: url, sourceLabel: "disk:\(url.path)")
+    case .vm(let id):
+      try Store.validateName(name, what: "template")
+      return try await vm(id).withQuiescedDisk("make a template from") { disk in
+        try store.createTemplate(name, disk: disk, sourceLabel: "vm:\(id)")
+      }
+    case .ociLayout, .ociRef:
+      throw MoonpoolError(
+        .unsupported, "templates from OCI images are not supported yet",
+        hint: "build a raw ext4 disk image and pass it as {disk: path}")
+    }
+  }
+
+  public func templates() -> [TemplateInfo] { context.store.templates() }
+
+  /// Idempotent. VMs cloned from the template keep their disks.
+  public func deleteTemplate(_ name: String) throws { try context.store.deleteTemplate(name) }
+
+  // MARK: VMs
+
+  /// Clones the template's disk. Doesn't boot.
+  public func create(_ spec: VMSpec) async throws -> VM {
+    try await createTimed(spec).vm
+  }
+
+  /// `create`, with whether the VM is new (false when the `idemKey` was seen before) and the clone's duration.
+  public func createTimed(_ spec: VMSpec) async throws -> (vm: VM, created: Bool, cloneMs: Double) {
+    let store = context.store
+    guard case .template(let template) = spec.source else {
+      throw MoonpoolError(.invalid, "create takes a template", hint: "fork a VM with vm.fork")
+    }
+    _ = try store.template(template)
+    let kernel = try store.kernel(spec.kernel)
+    let (record, created, cloneMs) = try store.createVM(spec, cloneOf: store.templateDisk(template), template: template, kernel: kernel)
+    return (adopt(record), created, cloneMs)
+  }
+
+  private func adopt(_ record: VMRecord) -> VM {
+    context.vms.withLock { table in
+      if let existing = table[record.info.id] { return existing }
+      let vm = VM(record: record, context: context)
+      table[record.info.id] = vm
+      return vm
+    }
+  }
+
+  public nonisolated func vm(_ id: VMID) throws -> VM {
+    guard context.store.record(id.rawValue) != nil, let vm = context.vms.withLock({ $0[id.rawValue] }) else {
+      throw Store.noVM(id.rawValue)
+    }
+    return vm
+  }
+
+  /// Every VM whose labels include all of `labels`.
+  public func list(labels: [String: String] = [:]) async -> [VMInfo] {
+    var result: [VMInfo] = []
+    for record in context.store.records() {
+      guard labels.allSatisfy({ record.info.labels[$0.key] == $0.value }),
+        let vm = try? vm(VMID(record.info.id)), let info = try? await vm.info
+      else { continue }
+      result.append(info)
+    }
+    return result
+  }
+
+  /// Disk-only forks (SPEC §4.3): the source is frozen and paused, its disk is cloned `count` times, and it
+  /// resumes. The forks are new, stopped VMs; boot each one cold.
+  public func fork(_ id: VMID, count: Int, live: Bool = false) async throws -> [VM] {
+    guard !live else {
+      throw MoonpoolError(
+        .unsupported, "live forks are not supported yet", hint: "use a disk fork (live: false), or a workspace branch inside one VM")
+    }
+    guard (1...16).contains(count) else { throw MoonpoolError(.invalid, "count must be between 1 and 16, got \(count)") }
+    let source = try vm(id)
+    let parent = try await source.info
+    let store = context.store
+    let kernel = try store.kernel(parent.kernel)
+    let records = try await source.withQuiescedDisk("fork") { disk in
+      try (0..<count).map { index in
+        let name = String("\(parent.name)-f\(index)".suffix(63))
+        var labels = parent.labels
+        labels["moonpool.forkOf"] = parent.id
+        let spec = VMSpec(name: name, source: .fork(of: id, live: false), cpus: parent.cpus, memory: parent.memory, labels: labels)
+        return try store.createVM(spec, cloneOf: disk, template: parent.template, kernel: kernel).0
+      }
+    }
+    return records.map(adopt)
+  }
+
+  public func capacity() -> Capacity { context.store.capacity() }
+
+  /// Destroys every VM whose `deleteAt` has passed. Returns their ids.
+  @discardableResult
+  public func gc(now: Date = Date()) async -> [VMID] {
+    var removed: [VMID] = []
+    for record in context.store.records() {
+      guard let deleteAt = record.info.deleteAt, deleteAt <= now, let vm = try? vm(VMID(record.info.id)) else { continue }
+      try? await vm.destroy()
+      removed.append(vm.id)
+    }
+    return removed
+  }
+
+  /// VMs that hold a machine right now.
+  public nonisolated var runningCount: Int { context.store.capacity().running }
+
+  /// Stops every running VM, for the owner's exit. Disks stay; nothing is saved.
+  public func haltAll(reason: String) async {
+    let all = context.vms.withLock { Array($0.values) }
+    for vm in all { await vm.halt(reason: reason) }
+  }
+}
