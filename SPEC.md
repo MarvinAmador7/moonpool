@@ -312,6 +312,22 @@ Socket methods added: `ws.open|begin|commit|rollback|diff|log|changedSince|branc
 
 Not verified yet [U]: overlay overhead on a real build (a `node_modules` with 100k files); rollback while processes hold files open (the design gives each exec its own mount namespace so nothing needs unmounting, untested); the cost of flattening a deep stack on commit.
 
+### 3.5 Guest protocol (helper to agent, over vsock)
+
+Design only until the spikes run [I]. Owner decisions of 2026-11-27 behind it: the workspace stays on in-guest overlay layers, on two conditions (git is the only durable history; `ws.*` hides the mechanism so reflink snapshots can replace overlay if spike 1 hits its kill line), and Moonpool is built, not contributed to shuru (ideas taken from it are named where used).
+
+- **Transport.** The agent listens on vsock port 1 and accepts only peers whose CID is the host's (2). One connection per request; a long request (exec, copy, export) owns its connection until it ends. The egress forwarder dials host port 3.
+- **Framing.** The same as §3.2, so one parser serves both sides: `u32 length (big-endian) | u8 type | payload`, where length counts the type byte and the payload, and may not exceed 1 MiB. Type 0 is JSON, 1–3 are stdin, stdout and stderr, 4 is copy or patch data. An empty type-1 frame closes stdin. A frame with an unknown type or a bad length closes the connection.
+- **Hello.** First frame each way: `{id, method: "hello", params: {protocol: {min, max}}}` → `{id, result: {agent, protocol, generation, bootMs}}`. Until `handshake` (§4.4) completes after a restore, every other method fails with `unavailable`.
+- **Methods.**
+  - `ping`, `stats`, `shutdown` (sync, freeze, power off), `fs.freeze`, `fs.thaw`, `handshake`.
+  - `exec.start {argv, env, cwd, user, tty, stdin, timeoutMs, outputCapBytes, ws, branch}`. Stream frames follow. `exec.signal`, `exec.resize` and an empty stdin frame arrive on the same connection. The last frame is `{event: "exit", code, signal, timedOut, bytes: {stdout, stderr}, cost: {wallMs, cpuMs, peakRssMb, diskWrittenMb}, changed}`. The byte counts are of what the process wrote, so the helper can detect loss (§10, risk 6).
+  - `copy.in {path, mode, size}` then type-4 frames; `copy.out {path}` → type-4 frames, then `{event: "end", bytes}`.
+  - `ws.open {path}` → `{ws, base}`; `ws.begin {ws, name}`; `ws.commit`; `ws.rollback {ws, to}`; `ws.diff`; `ws.log`; `ws.changedSince`; `ws.branch {ws, count}`; `ws.export {ws, tx}` → a manifest and type-4 frames; `ws.apply {ws}` ← the same stream, for `verify`.
+- **Exec isolation.** Each exec runs in the rootfs with its own mount and PID namespace and its own cgroup (killed through `cgroup.kill`, as shuru does [V]), as a non-root user unless asked.
+- **Workspace layout.** A workspace is a base directory plus numbered layers under `/.moonpool/ws/<id>/` on the same disk, hidden from execs. `begin` pushes a layer, `rollback` drops layers back to a transaction, `commit` keeps them and may flatten. The diff is a walk of the layer's upper directory: a whiteout is a deletion, anything else is added or modified by whether a lower layer has it. A branch is a sibling upper over the same lower layers, mounted only in that branch's execs.
+- **Patch format.** `ws.export` sends a JSON manifest (`{base, deleted: [path], entries, bytes}`) and a tar of the changed files. It is only ever unpacked by an agent inside a guest (§5.3, rule 5).
+
 ## 4. Fork, park and restore protocol
 
 ### 4.1 What VZ gives us
@@ -634,7 +650,7 @@ Go if boot, idle memory, signing, exec round trip and the proxy row pass, spikes
 
 ## 12. Name
 
-**Moonpool** is the working name. `moonpool`, `moonpoold` and `@capcomd/moonpool` are unclaimed on npm [T]. The GitHub user `moonpool` exists with no repositories; `c-cube/moonpool` (OCaml thread pools, 89 stars) and `PierreZ/moonpool` (53 stars) share the name [T]. Suggest the repo `capcomd/moonpool` and the scoped npm name, which avoids both collisions.
+**Moonpool** is the working name. `moonpool`, `moonpoold` and `@capcomd/moonpool` are unclaimed on npm [T]. The GitHub user `moonpool` exists with no repositories; `c-cube/moonpool` (OCaml thread pools, 89 stars) and `PierreZ/moonpool` (53 stars) share the name [T]. The owner chose the repo `MarvinAmador7/moonpool` and the domain moonpool.sh (2026-11-27). The npm name is still open: `@capcomd/moonpool` (scoped, as §3.3 writes it) or unscoped `moonpool`.
 
 Alternates, both unclaimed on npm and as GitHub accounts [T]: **divebell**, **wetdock**. (`sallyport` is taken on both.)
 
