@@ -183,9 +183,13 @@ public final class MoonpoolClient: @unchecked Sendable {
   // MARK: Exec
 
   /// Starts a process in a VM, on a connection of its own.
-  public func exec(vm: String, _ request: ExecRequest, idemKey: String? = nil) throws -> ClientExec {
+  ///
+  /// With `keepOutput`, the helper also keeps both streams on the host (up to `outputCapBytes` each) and
+  /// the exit status names them in `outputRef`, for `output(ref:)`.
+  public func exec(vm: String, _ request: ExecRequest, keepOutput: Bool = false, idemKey: String? = nil) throws -> ClientExec {
     guard case .object(var params) = try JSONValue(encoding: request) else { throw WireError(.internal, "exec request") }
     params["vm"] = .string(vm)
+    if keepOutput { params["keepOutput"] = true }
     if let idemKey { params["idemKey"] = .string(idemKey) }
     let channel = try stream()
     do {
@@ -266,9 +270,27 @@ public final class MoonpoolClient: @unchecked Sendable {
   }
 
   /// `ws.export`: the patch's bytes into a new host file, and the manifest in the result.
+  ///
+  /// The file is what `verify` takes as `patch`: everything `tx` changed since the workspace's base.
   @discardableResult
-  public func export(vm: String, ws: String, tx: String, to destination: String) throws -> JSONValue {
-    try receive("ws.export", ["vm": .string(vm), "ws": .string(ws), "tx": .string(tx)], to: destination, mode: 0o600)
+  public func export(vm: String, ws: String, tx: TxRef, to destination: String) throws -> JSONValue {
+    try receive("ws.export", ["vm": .string(vm), "ws": .string(ws), "tx": tx.json], to: destination, mode: 0o600)
+  }
+
+  // MARK: Verification and kept output
+
+  /// Clean-room verification (SPEC §3.4): the patch file is applied to a new VM cloned from the
+  /// template, the checks run there, and the VM is destroyed. Blocks until the verdict.
+  public func verify(_ request: VerifyRequest) throws -> VerifyResult {
+    try call("verify.run", try JSONValue(encoding: request), as: VerifyResult.self)
+  }
+
+  /// One page of the output kept under an `outputRef`.
+  public func output(ref: String, stream: String = "stdout", offset: UInt64 = 0, limit: Int? = nil, base64: Bool = false) throws -> OutputPage {
+    var params: [String: JSONValue] = ["ref": .string(ref), "stream": .string(stream), "offset": .int(Int64(clamping: offset))]
+    if let limit { params["limit"] = .int(Int64(limit)) }
+    if base64 { params["encoding"] = "base64" }
+    return try call("vm.output", .object(params), as: OutputPage.self)
   }
 
   private func receive(_ method: String, _ params: JSONValue, to destination: String, mode: mode_t) throws -> JSONValue {

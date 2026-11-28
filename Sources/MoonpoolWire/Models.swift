@@ -169,6 +169,53 @@ public struct TTY: Codable, Sendable, Equatable {
   }
 }
 
+/// A transaction or branch of a workspace, by its id or by the name it was given. On the wire an id is a
+/// number and a name is a string, which is how the agent tells them apart (guest/proto, `TxRef`).
+public enum TxRef: Sendable, Hashable, Codable, CustomStringConvertible, ExpressibleByStringLiteral, ExpressibleByIntegerLiteral {
+  case id(UInt64)
+  case name(String)
+
+  /// A reference as a person types it: all digits is an id, anything else is a name.
+  /// (Labelled, because `TxRef(parsing: "4")` with a literal would be the string literal, a name.)
+  public init(parsing text: String) {
+    if !text.isEmpty, text.utf8.allSatisfy({ (0x30...0x39).contains($0) }), let id = UInt64(text) {
+      self = .id(id)
+    } else {
+      self = .name(text)
+    }
+  }
+
+  public init(stringLiteral value: String) { self = .name(value) }
+  public init(integerLiteral value: UInt64) { self = .id(value) }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    if let id = try? container.decode(UInt64.self) { self = .id(id) } else { self = .name(try container.decode(String.self)) }
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.singleValueContainer()
+    switch self {
+    case .id(let id): try container.encode(id)
+    case .name(let name): try container.encode(name)
+    }
+  }
+
+  public var json: JSONValue {
+    switch self {
+    case .id(let id): .int(Int64(clamping: id))
+    case .name(let name): .string(name)
+    }
+  }
+
+  public var description: String {
+    switch self {
+    case .id(let id): String(id)
+    case .name(let name): name
+    }
+  }
+}
+
 /// `exec.start`, as the helper sends it to the agent. The socket's `exec.start` adds `vm` and `idemKey`.
 public struct ExecRequest: Codable, Sendable, Equatable {
   public var argv: [String]
@@ -181,11 +228,11 @@ public struct ExecRequest: Codable, Sendable, Equatable {
   public var outputCapBytes: Int?
   /// A workspace id from `ws.open`, to run inside it.
   public var ws: String?
-  public var branch: String?
+  public var branch: TxRef?
 
   public init(
     argv: [String], env: [String: String]? = nil, cwd: String? = nil, user: String? = nil, tty: TTY? = nil,
-    stdin: Bool? = nil, timeoutMs: Int? = nil, outputCapBytes: Int? = nil, ws: String? = nil, branch: String? = nil
+    stdin: Bool? = nil, timeoutMs: Int? = nil, outputCapBytes: Int? = nil, ws: String? = nil, branch: TxRef? = nil
   ) {
     self.argv = argv
     self.env = env
@@ -239,6 +286,8 @@ public struct ExitStatus: Codable, Sendable, Equatable {
   public var ms: Timing?
   /// Set by the helper on the socket's exit event.
   public var exec: String?
+  /// Set by the helper when the exec asked for its output to be kept: page through it with `vm.output`.
+  public var outputRef: String?
 
   public init(
     code: Int32? = nil, signal: String? = nil, timedOut: Bool = false, bytes: StreamBytes = .init(),
@@ -255,7 +304,7 @@ public struct ExitStatus: Codable, Sendable, Equatable {
     self.exec = exec
   }
 
-  private enum CodingKeys: String, CodingKey { case code, signal, timedOut, bytes, truncated, cost, changed, ms, exec }
+  private enum CodingKeys: String, CodingKey { case code, signal, timedOut, bytes, truncated, cost, changed, ms, exec, outputRef }
 
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -276,6 +325,7 @@ public struct ExitStatus: Codable, Sendable, Equatable {
     // The agent's exit event has `ms` as a number (its own time on the request); the helper's has a Timing.
     ms = (try? container.decodeIfPresent(Timing.self, forKey: .ms)) ?? nil
     exec = try container.decodeIfPresent(String.self, forKey: .exec)
+    outputRef = try container.decodeIfPresent(String.self, forKey: .outputRef)
   }
 }
 
@@ -458,5 +508,157 @@ public enum SocketWire {
       self.name = name
       self.idemKey = idemKey
     }
+  }
+}
+
+// MARK: Clean-room verification (SPEC §3.4)
+
+/// `verify.run`: apply a patch to a new VM cloned from a pristine template and run checks there.
+public struct VerifyRequest: Codable, Sendable, Equatable {
+  public var template: String
+  /// A host file holding the bytes `ws.export` produced. The helper reads it and never parses it.
+  /// Absent: the checks run on the template as it is, which gives a baseline.
+  public var patch: String?
+  /// The workspace directory in the template. Default `/work/repo`.
+  public var path: String?
+  /// The base the caller believes the patch was made against (`ws.open`'s `base`). The new guest's own
+  /// answer is compared with it; a difference fails the verification.
+  public var base: String?
+  /// One argv per check, run in order as the guest's default user (uid 1000).
+  public var checks: [[String]]
+  public var env: [String: String]?
+  /// Default: the workspace directory.
+  public var cwd: String?
+  public var cpus: Int?
+  public var memoryMb: UInt64?
+  /// For the patch and all the checks together. Default 600,000.
+  public var timeoutMs: Int?
+  /// The most that is kept of each stream of each check. Default 8 MiB.
+  public var outputCapBytes: Int?
+  /// Run every check even after one fails. Default: stop at the first failure.
+  public var runAll: Bool?
+  public var kernel: String?
+  public var idemKey: String?
+
+  public init(
+    template: String, patch: String? = nil, path: String? = nil, base: String? = nil, checks: [[String]],
+    env: [String: String]? = nil, cwd: String? = nil, cpus: Int? = nil, memoryMb: UInt64? = nil, timeoutMs: Int? = nil,
+    outputCapBytes: Int? = nil, runAll: Bool? = nil, kernel: String? = nil, idemKey: String? = nil
+  ) {
+    self.template = template
+    self.patch = patch
+    self.path = path
+    self.base = base
+    self.checks = checks
+    self.env = env
+    self.cwd = cwd
+    self.cpus = cpus
+    self.memoryMb = memoryMb
+    self.timeoutMs = timeoutMs
+    self.outputCapBytes = outputCapBytes
+    self.runAll = runAll
+    self.kernel = kernel
+    self.idemKey = idemKey
+  }
+}
+
+/// One check of a verification, as the verification VM's agent reported it.
+public struct VerifyCheck: Codable, Sendable, Equatable {
+  public var argv: [String]
+  public var code: Int32?
+  public var signal: String?
+  public var timedOut: Bool
+  /// Wall time, as the helper measured it.
+  public var ms: Double
+  public var cost: ExecCost?
+  /// Both streams in full, up to the cap: page through them with `vm.output`.
+  public var outputRef: String
+  /// The end of each stream, as text.
+  public var stdoutTail: String
+  public var stderrTail: String
+  /// Bytes the process wrote, and how many of them the cap cut.
+  public var bytes: StreamBytes
+  public var truncated: StreamBytes?
+
+  public init(
+    argv: [String], code: Int32?, signal: String?, timedOut: Bool, ms: Double, cost: ExecCost?, outputRef: String,
+    stdoutTail: String, stderrTail: String, bytes: StreamBytes, truncated: StreamBytes?
+  ) {
+    self.argv = argv
+    self.code = code
+    self.signal = signal
+    self.timedOut = timedOut
+    self.ms = ms
+    self.cost = cost
+    self.outputRef = outputRef
+    self.stdoutTail = stdoutTail
+    self.stderrTail = stderrTail
+    self.bytes = bytes
+    self.truncated = truncated
+  }
+
+  /// Exit code 0, no signal, no timeout.
+  public var succeeded: Bool { code == 0 && signal == nil && !timedOut }
+}
+
+public struct VerifyResult: Codable, Sendable, Equatable {
+  /// True only when the patch applied, every requested check ran and each one exited 0.
+  public var passed: Bool
+  /// The checks that ran, in order. Shorter than the request when one failed (without `runAll`) or
+  /// when `error` is set.
+  public var checks: [VerifyCheck]
+  /// Why the verification could not be completed, when it could not: the patch was refused, the base
+  /// differs, the VM was lost, a check never answered. `passed` is false whenever this is set.
+  public var error: WireError?
+  /// How long the verification VM existed, from the start of its boot to the end of its destruction.
+  public var vmSeconds: Double
+  /// `phases` has `clone`, `boot`, `apply`, `checks` and `destroy`.
+  public var ms: Timing
+  /// The workspace's base as the new guest reported it.
+  public var base: String?
+  /// What the new guest's `ws.apply` counted: `{entries, deleted, bytes}`.
+  public var applied: [String: Int64]?
+  /// Bytes of patch sent to the guest.
+  public var patchBytes: UInt64?
+
+  public init(
+    passed: Bool, checks: [VerifyCheck], error: WireError? = nil, vmSeconds: Double, ms: Timing, base: String? = nil,
+    applied: [String: Int64]? = nil, patchBytes: UInt64? = nil
+  ) {
+    self.passed = passed
+    self.checks = checks
+    self.error = error
+    self.vmSeconds = vmSeconds
+    self.ms = ms
+    self.base = base
+    self.applied = applied
+    self.patchBytes = patchBytes
+  }
+}
+
+/// A piece of kept output (`vm.output`).
+public struct OutputPage: Codable, Sendable, Equatable {
+  public var ref: String
+  /// `stdout` or `stderr`.
+  public var stream: String
+  public var offset: UInt64
+  /// Bytes in this page.
+  public var bytes: Int
+  /// Bytes kept of this stream in all.
+  public var size: UInt64
+  public var eof: Bool
+  /// The page as text (invalid UTF-8 replaced), unless `base64` was asked for.
+  public var text: String?
+  public var base64: String?
+
+  public init(ref: String, stream: String, offset: UInt64, bytes: Int, size: UInt64, eof: Bool, text: String? = nil, base64: String? = nil) {
+    self.ref = ref
+    self.stream = stream
+    self.offset = offset
+    self.bytes = bytes
+    self.size = size
+    self.eof = eof
+    self.text = text
+    self.base64 = base64
   }
 }

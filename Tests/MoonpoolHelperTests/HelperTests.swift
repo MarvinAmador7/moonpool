@@ -321,10 +321,90 @@ final class Fixture: Sendable {
       let committed = try client.call("ws.commit", ["vm": .string(id), "ws": "ws-1", "idemKey": "c1"])
       #expect(committed["result"]?["echo"] == ["ws": "ws-1"])
       #expect(try client.call("ws.rollback", ["vm": .string(id), "ws": "ws-1", "to": "try-null-check"])["result"]?["ok"] == true)
+      // A reference typed as digits is an id and travels as a number; anything else is a name.
+      #expect(try client.call("ws.rollback", ["vm": .string(id), "ws": "ws-1", "to": TxRef(parsing: "4").json])["result"]?["echo"]?["to"] == 4)
+      #expect(TxRef(parsing: "4") == .id(4) && TxRef(parsing: "try-4") == .name("try-4") && TxRef(parsing: "") == .name("") && TxRef(parsing: "4a") == .name("4a"))
+      #expect(try JSONValue(encoding: ExecRequest(argv: ["true"], ws: "ws-1", branch: TxRef(parsing: "12")))["branch"] == 12)
+      #expect(try JSONValue(encoding: ExecRequest(argv: ["true"], ws: "ws-1", branch: TxRef(parsing: "b0")))["branch"] == "b0")
+      #expect(try JSONValue.object(["argv": ["true"], "branch": 7]).decode(ExecRequest.self).branch == .id(7))
       let patch = fixture.sandbox.home.appendingPathComponent("patch.tar").path
       let exported = try client.export(vm: id, ws: "ws-1", tx: "try-null-check", to: patch)
       #expect(exported["manifest"]?["entries"]?.intValue == 1 && exported["bytes"]?.intValue == 14)
       #expect(try Data(contentsOf: URL(fileURLWithPath: patch)) == Data("fake-tar-bytes".utf8))
+      // An export the agent could not finish is an error, and leaves no file to mistake for a patch.
+      fixture.sandbox.agent.setFault(.streamEndsWithError)
+      let partial = fixture.sandbox.home.appendingPathComponent("partial.tar").path
+      #expect(throws: WireError.self) { try client.export(vm: id, ws: "ws-1", tx: "try-null-check", to: partial) }
+      #expect(!FileManager.default.fileExists(atPath: partial))
+      fixture.sandbox.agent.setFault(.none)
+    }
+    await fixture.stop()
+  }
+
+  @Test func `verify.run gives a verdict over the socket, and vm.output pages what the checks printed`() async throws {
+    let fixture = try await Fixture()
+    let client = try await fixture.client()
+    let patch = fixture.sandbox.home.appendingPathComponent("attempt.mppatch")
+    try FakeAgent.patch().write(to: patch)
+    try await blocking {
+      #expect(client.hello.capabilities.contains("verify") && client.hello.capabilities.contains("outputRef"))
+      let passed = try client.verify(
+        VerifyRequest(template: "base", patch: patch.path, base: "base-0", checks: [["echo", "typecheck ok"], ["spew", "500000"]], cpus: 1, memoryMb: 512))
+      #expect(passed.passed && passed.checks.count == 2 && passed.ms.phases?["checks"] != nil && passed.vmSeconds >= 0)
+      let ref = passed.checks[1].outputRef
+      // 500,000 bytes do not fit one page: the caller pages.
+      var offset: UInt64 = 0
+      var pages = 0
+      while true {
+        let page = try client.output(ref: ref, offset: offset)
+        #expect(page.size == 500_000 && page.bytes <= 256 * 1024)
+        offset += UInt64(page.bytes)
+        pages += 1
+        if page.eof { break }
+      }
+      #expect(offset == 500_000 && pages == 2)
+      #expect(try client.output(ref: passed.checks[0].outputRef, limit: 9).text == "typecheck")
+      #expect(try client.output(ref: passed.checks[0].outputRef, stream: "stderr").size == 0)
+
+      // The raw method, a failing check, and the same key replayed instead of a second VM.
+      let params: JSONValue = ["template": "base", "patch": .string(patch.path), "checks": [["exit", "2"], ["true"]], "idemKey": "verify-1"]
+      let failed = try client.call("verify.run", params)
+      #expect(failed["passed"] == false && failed["checks"]?.arrayValue?.count == 1 && failed["checks"]?.arrayValue?.first?["code"] == 2)
+      #expect(failed["ms"]?["phases"]?["destroy"]?.doubleValue != nil)
+      #expect(try client.call("verify.run", params) == failed)
+      let mismatch = try client.call("verify.run", ["template": "base", "patch": .string(patch.path), "base": "git:feed", "checks": [["true"]]])
+      #expect(mismatch["passed"] == false && mismatch["error"]?["code"] == "invalid" && mismatch["base"] == "base-0")
+      #expect(try client.call("vm.list")["vms"]?.arrayValue?.isEmpty == true)
+      #expect(try client.call("capacity.get")["usedMb"]?.intValue == 0)
+    }
+    await expectCode(.invalid) { try client.call("verify.run", ["template": "base", "checks": [[]]]) }
+    await expectCode(.invalid) { try client.call("verify.run", ["template": "base"]) }
+    await expectCode(.notFound) { try client.call("verify.run", ["template": "base", "patch": "/nonexistent/x", "checks": [["true"]]]) }
+    await expectCode(.invalid) { try client.call("vm.output", ["ref": "../../ledger.json"]) }
+    await expectCode(.notFound) { try client.call("vm.output", ["ref": "out-aaaaaaaaaaaaaaaa"]) }
+    await fixture.stop()
+  }
+
+  @Test func `an exec that asks for it has its output kept under an outputRef`() async throws {
+    let fixture = try await Fixture()
+    let client = try await fixture.client()
+    let id = try await fixture.bootedVM(client)
+    try await blocking {
+      let exec = try client.exec(vm: id, ExecRequest(argv: ["spew", "70000"], outputCapBytes: 50_000), keepOutput: true)
+      var streamed = 0
+      var status: MoonpoolWire.ExitStatus?
+      while status == nil {
+        switch try exec.next() {
+        case .stdout(let data): streamed += data.count
+        case .exit(let exit): status = exit
+        default: break
+        }
+      }
+      let ref = try #require(status?.outputRef)
+      #expect(streamed == 50_000 && status?.truncated?.stdout == 20_000)
+      #expect(try client.output(ref: ref).size == 50_000)
+      // Without the flag nothing is kept.
+      #expect(try client.run(vm: id, ExecRequest(argv: ["echo", "x"])).status.outputRef == nil)
     }
     await fixture.stop()
   }
@@ -345,7 +425,7 @@ final class Fixture: Sendable {
     await expectCode(.unsupported) { try client.call("vm.setEgress", ["vm": .string(id), "rules": [["host": "example.com"]]]) }
     await expectCode(.unsupported) { try client.call("template.create", ["name": "oci", "from": ["ociRef": "alpine"]]) }
     await expectCode(.unsupported) { try client.call("no.such.method") }
-    for method in ["bundle.in", "bundle.out", "secret.set", "secret.list", "secret.delete", "verify.run", "vm.manifest", "vm.output", "egress.request"] {
+    for method in ["bundle.in", "bundle.out", "secret.set", "secret.list", "secret.delete", "vm.manifest", "egress.request"] {
       do {
         _ = try await blocking { try client.call(method, ["vm": .string(id)]) }
         Issue.record("\(method) should be unsupported")

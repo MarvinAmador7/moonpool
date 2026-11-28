@@ -26,12 +26,14 @@ final class PoolContext: Sendable {
   /// Tests replace the vsock transport with one that reaches a fake agent.
   let transportOverride: (@Sendable (VMInfo) -> GuestTransport)?
   let hub = EventHub()
+  let outputs: OutputStore
   let vms = Locked<[String: VM]>([:])
   /// Held for as long as this pool lives.
   let lock: HomeLock?
 
   init(store: Store, options: MoonpoolOptions, machineFactory: @escaping MachineFactory, transportOverride: (@Sendable (VMInfo) -> GuestTransport)?, lock: HomeLock?) {
     self.lock = lock
+    outputs = OutputStore(home: store.home, totalCap: options.outputStoreCap)
     self.store = store
     self.options = options
     self.machineFactory = machineFactory
@@ -724,6 +726,17 @@ public actor VM {
     defer { token.end() }
     let done = try await agent.stream(method, params, maxBytes: maxBytes ?? options.copyOutCap, sink: sink)
     return (done.result, done.bytes, Timing(helper: watch.ms, guest: done.result["ms"]?.doubleValue, guestRoundTrip: done.roundTripMs))
+  }
+
+  /// A call followed by a stream of bytes from `source`, answered when the stream has ended (`ws.apply`).
+  /// The bytes go to the guest as they are; nothing here reads them.
+  public func guestUpload(_ method: String, _ params: JSONValue, timeout: Duration? = nil, source: @Sendable () async throws -> Data?) async throws -> (result: JSONValue, bytes: UInt64, ms: Timing) {
+    let watch = Stopwatch()
+    let agent = try requireRunning()
+    let token = takeToken()
+    defer { token.end() }
+    let done = try await agent.upload(method, params, source: source, timeoutMs: max(1, ms(timeout ?? options.callTimeout)))
+    return (done.reply.result, done.bytes, Timing(helper: watch.ms, guest: done.reply.guestMs, guestRoundTrip: done.reply.roundTripMs))
   }
 
   // MARK: Disk snapshots

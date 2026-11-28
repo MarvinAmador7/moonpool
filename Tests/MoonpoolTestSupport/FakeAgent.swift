@@ -5,7 +5,7 @@ import MoonpoolWire
 /// A guest agent that speaks SPEC §3.5 over a Unix socket, for tests of the guest client and the helper.
 ///
 /// It runs no processes: `exec.start` interprets a few argv shapes (`echo`, `cat`, `exit`, `stderr`, `spew`,
-/// `sleep`, `env`, `pwd`). Files live in memory. `fault` makes it break the protocol in one chosen way.
+/// `sleep`, `env`, `pwd`, and `poweroff`, which stops the guest in the middle of the exec). Files live in memory. `fault` makes it break the protocol in one chosen way.
 public final class FakeAgent: @unchecked Sendable {
   public enum Fault: Sendable, Equatable {
     case none
@@ -26,6 +26,12 @@ public final class FakeAgent: @unchecked Sendable {
     case silent
     /// Ignore `timeoutMs` and the kill that should follow.
     case ignoreTimeout
+    /// Take `exec.start` and never answer it. Everything else works.
+    case silentExec
+    /// End `ws.export` with an end event that carries an error, as the agent does when it cannot finish.
+    case streamEndsWithError
+    /// Answer `ws.apply` with success before reading the patch.
+    case applyWithoutReading
   }
 
   public struct File: Sendable, Equatable {
@@ -46,6 +52,11 @@ public final class FakeAgent: @unchecked Sendable {
     public var calls: [String] = []
     public var shutdowns = 0
     public var connections = 0
+    /// What `ws.open` reports as the workspace's base.
+    public var base = "base-0"
+    /// Every stream `ws.apply` received, whole.
+    public var applied: [Data] = []
+    public var execs: [ExecRequest] = []
   }
 
   public let path: String
@@ -175,7 +186,9 @@ public final class FakeAgent: @unchecked Sendable {
     case "copy.out":
       copyOut(channel, id, params, fault)
     case "ws.open":
-      reply(channel, id, ["ws": "ws-1", "base": "base-0", "path": params["path"] ?? .null])
+      reply(channel, id, ["ws": "ws-1", "base": .string(state.withLock { $0.base }), "path": params["path"] ?? .null])
+    case "ws.apply":
+      apply(channel, id, params, fault)
     case "ws.begin":
       reply(channel, id, ["tx": params["name"] ?? "tx", "ms": 1.5])
     case "ws.diff", "ws.changedSince":
@@ -191,7 +204,9 @@ public final class FakeAgent: @unchecked Sendable {
       let tar = Data("fake-tar-bytes".utf8)
       reply(channel, id, ["base": "base-0", "deleted": [], "entries": 1, "bytes": .int(Int64(tar.count))])
       try? channel.writeFrame(Frame(type: .data, payload: tar))
-      try? channel.writeMessage(.event(name: "end", body: ["bytes": .int(Int64(tar.count))]))
+      var end: JSONValue = ["bytes": .int(Int64(tar.count))]
+      if fault == .streamEndsWithError { end["error"] = ["code": "io", "message": "export stopped: fake"] }
+      try? channel.writeMessage(.event(name: "end", body: end))
     default:
       fail(channel, id, .unsupported, "the fake agent has no method \(method)")
     }
@@ -208,12 +223,23 @@ public final class FakeAgent: @unchecked Sendable {
       fail(channel, id, .invalid, "bad exec.start")
       return
     }
-    let known = ["echo", "cat", "exit", "stderr", "spew", "sleep", "env", "pwd", "true"]
+    let known = ["echo", "cat", "exit", "stderr", "spew", "sleep", "env", "pwd", "true", "poweroff"]
     guard known.contains(program) else {
       fail(channel, id, .notFound, "\(program): no such program in the fake agent")
       return
     }
+    state.withLock { $0.execs.append(request) }
+    if fault == .silentExec {
+      Thread.sleep(forTimeInterval: 10)
+      return
+    }
     reply(channel, id, [:])
+    if program == "poweroff" {
+      // The guest dies under the exec: some output, then the connection drops with no exit event.
+      try? channel.writeFrame(Frame(type: .stdout, payload: Data("going down\n".utf8)))
+      onShutdown.withLock { $0 }?()
+      return
+    }
     let started = Stopwatch()
     var out: UInt64 = 0
     var err: UInt64 = 0
@@ -313,6 +339,46 @@ public final class FakeAgent: @unchecked Sendable {
           "bytes": ["stdout": .int(Int64(out)), "stderr": .int(Int64(err))],
           "cost": ["wallMs": .double(started.ms), "cpuMs": 0.5, "peakRssMb": 1, "diskWrittenMb": 0],
         ]))
+  }
+
+  // MARK: patches
+
+  /// A stream in the shape `ws.export` gives it: the magic, the manifest's length, the manifest, a body.
+  public static func patch(base: String = "base-0", body: Data = Data("fake-tar-bytes".utf8)) -> Data {
+    let manifest = Data(#"{"base":"\#(base)","deleted":[],"entries":1,"bytes":\#(body.count)}"#.utf8)
+    var stream = Data("MPPATCH1".utf8)
+    withUnsafeBytes(of: UInt32(manifest.count).bigEndian) { stream.append(contentsOf: $0) }
+    return stream + manifest + body
+  }
+
+  private func apply(_ channel: FrameChannel, _ id: UInt64, _ params: JSONValue, _ fault: Fault) {
+    if fault == .applyWithoutReading {
+      reply(channel, id, ["entries": 1, "deleted": 0, "bytes": 14])
+      return
+    }
+    var stream = Data()
+    while true {
+      guard let frame = try? channel.readFrame(timeoutMs: 5000), frame.type == .data else { return }
+      if frame.payload.isEmpty { break }
+      stream.append(frame.payload)
+    }
+    state.withLock { $0.applied.append(stream) }
+    guard stream.count >= 12, stream.prefix(8) == Data("MPPATCH1".utf8) else {
+      fail(channel, id, .invalid, "this is not a Moonpool patch (it does not start with MPPATCH1)")
+      return
+    }
+    let length = stream.dropFirst(8).prefix(4).reduce(0) { $0 << 8 | Int($1) }
+    let body = stream.dropFirst(12)
+    guard length <= body.count, let manifest = try? WireJSON.decode(JSONValue.self, from: Data(body.prefix(length))) else {
+      fail(channel, id, .invalid, "the patch manifest is not valid JSON")
+      return
+    }
+    let base = state.withLock { $0.base }
+    guard manifest["base"]?.stringValue == base || params["force"] == true else {
+      fail(channel, id, .invalid, "this patch was made against base '\(manifest["base"]?.stringValue ?? "")' and this workspace's base is '\(base)'")
+      return
+    }
+    reply(channel, id, ["entries": manifest["entries"] ?? 0, "deleted": 0, "bytes": .int(Int64(body.count - length)), "ms": 0.5])
   }
 
   // MARK: copy

@@ -144,6 +144,10 @@ struct SpikeLineAgent: GuestAgent {
     _ = try await call(method, params, timeoutMs: 0)
     throw MoonpoolError(.unsupported, "\(method) needs the Moonpool agent")
   }
+
+  func upload(_ method: String, _ params: JSONValue, source: @Sendable () async throws -> Data?, timeoutMs: Int) async throws -> (reply: GuestReply, bytes: UInt64) {
+    throw MoonpoolError(.unsupported, "\(method) needs the Moonpool agent")
+  }
 }
 
 /// A byte stream over a descriptor, with blocking I/O kept off the caller's executor.

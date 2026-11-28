@@ -8,7 +8,8 @@
 #   <rootfs.img>      a raw ext4 image with a shell, to use as the template
 #   <scratch dir>     on APFS; the Moonpool home is made inside it and removed at the end
 #
-# It boots 512 MiB VMs, two at a time at most, stops them all and leaves no helper behind.
+# It boots 512 MiB VMs, two at a time at most (a verification makes one of its own), stops them all and
+# leaves no helper behind.
 # Timings are printed, not asserted: read them on a quiet host only.
 set -eu
 
@@ -103,14 +104,54 @@ rm -f "$SCRATCH/e2e-in.$$" "$SCRATCH/e2e-out.$$" "$SCRATCH/e2e-link.$$"
 
 echo "== workspace"
 mp vm exec "$VM" -- sh -c 'mkdir -p /work/repo && echo one > /work/repo/a && echo two > /work/repo/b' >/dev/null
-WS=$(mp ws open "$VM" /work/repo | get result.ws)
-mp ws begin "$VM" "$WS" try-edit >/dev/null
+# The project as it is before any attempt: the template that verification starts from.
+mp template create work --vm "$VM" >/dev/null
+opened=$(mp ws open "$VM" /work/repo)
+WS=$(echo "$opened" | get result.ws); BASE=$(echo "$opened" | get result.base)
+TX=$(mp ws begin "$VM" "$WS" try-edit | get result.tx)
 mp vm exec "$VM" --ws "$WS" -- sh -c 'cd /work/repo && echo changed > a && rm b && echo new > c'
 check "diff lists three changes" "$(mp ws diff "$VM" "$WS" | get result.total)" "3"
-check "export writes the patch" "$(mp ws export "$VM" "$WS" try-edit "$SCRATCH/e2e-patch.$$" >/dev/null && head -c 8 "$SCRATCH/e2e-patch.$$")" "MPPATCH1"
-rm -f "$SCRATCH/e2e-patch.$$"
+check "changed-since, by name" "$(mp ws changed-since "$VM" "$WS" try-edit | get result.total)" "3"
+check "changed-since, by id" "$(mp ws changed-since "$VM" "$WS" "$TX" | get result.total)" "3"
+PATCH="$SCRATCH/e2e-patch.$$"
+check "export writes the patch" "$(mp ws export "$VM" "$WS" try-edit "$PATCH" >/dev/null && head -c 8 "$PATCH")" "MPPATCH1"
 mp ws rollback "$VM" "$WS" try-edit >/dev/null
 check "rollback restores the files" "$(mp vm exec "$VM" -- sh -c 'cat /work/repo/a /work/repo/b | tr "\n" " "')" "one two "
+# A reference that is all digits is an id; the agent reads a JSON number as one.
+TX=$(mp ws begin "$VM" "$WS" by-id | get result.tx)
+check "rollback by id" "$(mp ws rollback "$VM" "$WS" "$TX" | get result.dropped.0.name)" "by-id"
+BRANCH=$(mp ws branch "$VM" "$WS" 2 | get result.branches.0.id)
+mp vm exec "$VM" --ws "$WS" --branch "$BRANCH" -- sh -c 'echo branch > /work/repo/only-here'
+check "exec in a branch by id" "$(mp vm exec "$VM" --ws "$WS" --branch "$BRANCH" -- cat /work/repo/only-here)" "branch"
+check "the head does not see the branch" "$(mp vm exec "$VM" -- sh -c 'test -e /work/repo/only-here && echo there || echo absent')" "absent"
+
+echo "== clean-room verify (SPEC 3.4): a new VM from the template, the patch applied there, the VM destroyed"
+# The verdict goes through a file: it holds output with backslashes, which sh's echo would rewrite.
+VERDICT="$SCRATCH/e2e-verdict.$$"
+say() { get "$1" < "$VERDICT"; }
+mp verify --template work --patch "$PATCH" --base "$BASE" --cpus 2 --mem 512 --env WHO=judge \
+  -- sh -c 'test "$(cat a)" = changed && test ! -e b && test "$(cat c)" = new && id -u && echo $WHO' \
+  -- sh -c 'pwd; ls /sys/class/net | tr "\n" " "' > "$VERDICT"
+check "the patch passes" "$(say passed)" "True"
+check "checks run as uid 1000, with the environment given" "$(say checks.0.stdoutTail)" "$(printf '1000\njudge')"
+check "in the workspace, with no network" "$(say checks.1.stdoutTail)" "$(printf '/work/repo\nlo ')"
+check "the new guest reports the base" "$(say base)" "$BASE"
+echo "     verify: helper $(say ms.helper) ms, phases $(say ms.phases), vmSeconds $(say vmSeconds)"
+check "the template alone does not pass the same check" "$(mp verify --template work --mem 512 -- sh -c 'test "$(cat a)" = changed' | get passed)" "False"
+set +e; mp verify --template work --patch "$PATCH" --mem 512 -- sh -c 'echo to-stderr >&2; exit 3' -- true > "$VERDICT"; code=$?; set -e
+check "a failing check fails the verification and stops it" "$code $(say passed) $(say checks.0.code) $(say checks | "$PY" -c 'import sys,json; print(len(json.load(sys.stdin)))')" "1 False 3 1"
+check "its output is kept on the host" "$(mp output "$(say checks.0.outputRef)" --stream stderr)" "to-stderr"
+check "in files only the owner reads" "$(stat -f %Lp "$HOME_DIR/outputs") $(stat -f %Lp "$HOME_DIR/outputs/$(say checks.0.outputRef).stderr")" "700 600"
+set +e; mp verify --template work --patch "$PATCH" --base git:0123456789abcdef0123456789abcdef01234567 --mem 512 -- true > "$VERDICT"; set -e
+check "another base fails it before any check" "$(say passed) $(say error.code) $(say checks)" "False invalid []"
+echo "this is not a patch" > "$PATCH.junk"
+set +e; mp verify --template work --patch "$PATCH.junk" --mem 512 -- true > "$VERDICT"; set -e
+check "bytes that are not a patch are refused by the guest" "$(say error.message | grep -c MPPATCH1)" "1"
+check "the verification VMs are gone" "$(mp vm list | get vms | "$PY" -c 'import sys,json; print(len(json.load(sys.stdin)))')" "1"
+check "and so is their memory" "$(mp capacity | get usedMb)" "512"
+rm -f "$PATCH" "$PATCH.junk" "$VERDICT"
+kept=$(mp vm exec "$VM" --keep-output --json -- echo kept 2>&1 >/dev/null | get outputRef)
+check "an exec can keep its output too" "$(mp output "$kept")" "kept"
 
 echo "== park and wake"
 mp vm exec "$VM" -- sh -c 'echo marker > /work/mark' >/dev/null

@@ -39,6 +39,9 @@ public actor Moonpool {
   /// VMs that were running when the previous owner of this home died (`vm.lost`).
   public nonisolated var lostAtStart: [VMID] { context.store.lostAtStart.map { VMID($0) } }
 
+  /// Exec output kept on the host, by `outputRef`.
+  public nonisolated var outputs: OutputStore { context.outputs }
+
   /// State changes of every VM, from now on.
   public nonisolated func events() -> AsyncStream<VMEvent> { context.hub.subscribe() }
 

@@ -16,7 +16,7 @@ public struct HelperConfig: Sendable {
 /// The helper's socket server (SPEC §3.2): a Unix socket at `<home>/run/moonpool.sock`, mode 0600 in a
 /// 0700 directory. The pool it serves already holds the home's lock.
 public final class HelperServer: Sendable {
-  public static let capabilities = ["saveRestore", "balloon", "diskFork", "checkpoint", "workspace", "copyOutToFile"]
+  public static let capabilities = ["saveRestore", "balloon", "diskFork", "checkpoint", "workspace", "copyOutToFile", "verify", "outputRef"]
 
   let pool: Moonpool
   let config: HelperConfig

@@ -19,15 +19,24 @@ let usage = """
     vm list [--label K=V]...
     vm boot|park|wake|pause|resume|destroy|stats|ping VM
     vm exec VM [--cwd DIR] [--env K=V]... [--user U] [--timeout MS] [--cap BYTES] [--stdin]
-               [--ws WS] [--branch B] [--json] -- ARGV...
+               [--ws WS] [--branch B] [--keep-output] [--json] -- ARGV...
     vm fork VM [--count N]
     vm checkpoint VM NAME | vm rollback VM NAME | vm ttl VM SECONDS
     vm copy-in VM LOCAL GUEST [--mode OCTAL] | vm copy-out VM GUEST LOCAL
 
     ws open VM PATH | ws begin VM WS NAME | ws commit VM WS | ws rollback VM WS [TO]
     ws diff VM WS | ws log VM WS | ws changed-since VM WS NAME | ws branch VM WS COUNT
-    ws export VM WS TX OUT
+    ws export VM WS TX OUT                  the patch since the workspace's base, into the new file OUT
 
+    verify --template T [--patch FILE] [--path DIR] [--base ID] [--env K=V]... [--cwd DIR]
+           [--cpus N] [--mem MIB] [--timeout MS] [--cap BYTES] [--run-all] [--idem KEY]
+           [--check JSON-ARGV]... [-- ARGV... [-- ARGV...]...]
+                                            apply FILE (from ws export) to a new VM cloned from T, run each
+                                            check there, destroy the VM. Exits 0 when it passed, 1 when not
+    output REF [--stream stdout|stderr] [--offset N] [--limit N] [--json]
+                                            the output kept under an outputRef, from the offset to its end
+
+  TX, TO, NAME and B name a transaction or a branch: all digits is its id, anything else its name.
   VM is an id (vm-...) or a name that only one VM has. The home is --home, else $MOONPOOL_HOME, else
   ~/.moonpool. Without --no-start, mp starts the moonpoold next to it when none is serving the home.
   """
@@ -137,8 +146,8 @@ func runExec(_ arguments: Arguments) throws -> Never {
   let request = ExecRequest(
     argv: arguments.rest, env: env.isEmpty ? nil : env, cwd: arguments.one("cwd"), user: arguments.one("user"),
     stdin: arguments.flags.contains("stdin") ? true : nil, timeoutMs: arguments.int("timeout").map(Int.init),
-    outputCapBytes: arguments.int("cap").map(Int.init), ws: arguments.one("ws"), branch: arguments.one("branch"))
-  let exec = try client.exec(vm: vm, request)
+    outputCapBytes: arguments.int("cap").map(Int.init), ws: arguments.one("ws"), branch: arguments.one("branch").map { TxRef(parsing: $0) })
+  let exec = try client.exec(vm: vm, request, keepOutput: arguments.flags.contains("keep-output"))
   if arguments.flags.contains("stdin") {
     // Forward this process's stdin until it ends, then close the guest process's stdin.
     let thread = Thread {
@@ -168,7 +177,7 @@ func runExec(_ arguments: Arguments) throws -> Never {
 
 func vmCommand(_ words: [String]) throws {
   guard let verb = words.first else { fail(usage, code: 2) }
-  let arguments = Arguments(Array(words.dropFirst()), flags: ["boot", "stdin", "json"])
+  let arguments = Arguments(Array(words.dropFirst()), flags: ["boot", "stdin", "json", "keep-output"])
   switch verb {
   case "create":
     guard let template = arguments.one("template") else { fail("mp: vm create needs --template", code: 2) }
@@ -225,23 +234,72 @@ func wsCommand(_ words: [String]) throws {
     show(try client.call("ws.\(verb)", ["vm": vm, "ws": .string(arguments.at(1, "WS"))]))
   case "rollback":
     var params: [String: JSONValue] = ["vm": vm, "ws": .string(arguments.at(1, "WS"))]
-    if arguments.positional.count > 2 { params["to"] = .string(arguments.positional[2]) }
+    if arguments.positional.count > 2 { params["to"] = TxRef(parsing: arguments.positional[2]).json }
     show(try client.call("ws.rollback", .object(params)))
   case "changed-since":
-    show(try client.call("ws.changedSince", ["vm": vm, "ws": .string(arguments.at(1, "WS")), "name": .string(arguments.at(2, "NAME"))]))
+    show(try client.call("ws.changedSince", ["vm": vm, "ws": .string(arguments.at(1, "WS")), "tx": TxRef(parsing: arguments.at(2, "NAME")).json]))
   case "branch":
     guard let count = Int64(arguments.at(2, "COUNT")) else { fail("mp: COUNT must be a number", code: 2) }
     show(try client.call("ws.branch", ["vm": vm, "ws": .string(arguments.at(1, "WS")), "count": .int(count)]))
   case "export":
     guard case .string(let id) = vm else { fail("mp: bad VM") }
-    show(try client.export(vm: id, ws: arguments.at(1, "WS"), tx: arguments.at(2, "TX"), to: arguments.at(3, "OUT")))
+    show(try client.export(vm: id, ws: arguments.at(1, "WS"), tx: TxRef(parsing: arguments.at(2, "TX")), to: arguments.at(3, "OUT")))
   default:
     fail("mp: unknown command ws \(verb)\n\(usage)", code: 2)
   }
 }
 
+/// `mp verify`: the checks are the `--check` values (each a JSON array) and then the argument lists after
+/// each `--`.
+func verifyCommand(_ words: [String]) throws -> Never {
+  let arguments = Arguments(words, flags: ["run-all"])
+  guard let template = arguments.one("template") else { fail("mp: verify needs --template", code: 2) }
+  var checks: [[String]] = []
+  for text in arguments.options["check"] ?? [] {
+    guard let argv = try? WireJSON.decode([String].self, from: Data(text.utf8)), !argv.isEmpty else {
+      fail(#"mp: --check needs a JSON array of strings, like '["npm","test"]', got \#(text)"#, code: 2)
+    }
+    checks.append(argv)
+  }
+  checks += arguments.rest.split(separator: "--", omittingEmptySubsequences: true).map(Array.init)
+  guard !checks.isEmpty else { fail("mp: verify needs at least one check: --check JSON-ARGV, or -- ARGV...", code: 2) }
+  let env = arguments.pairs("env")
+  let request = VerifyRequest(
+    template: template, patch: arguments.one("patch").map { URL(fileURLWithPath: $0).standardizedFileURL.path },
+    path: arguments.one("path"), base: arguments.one("base"), checks: checks, env: env.isEmpty ? nil : env, cwd: arguments.one("cwd"),
+    cpus: arguments.int("cpus").map(Int.init), memoryMb: arguments.int("mem").flatMap { UInt64(exactly: $0) },
+    timeoutMs: arguments.int("timeout").map(Int.init), outputCapBytes: arguments.int("cap").map(Int.init),
+    runAll: arguments.flags.contains("run-all") ? true : nil, idemKey: arguments.one("idem"))
+  let result = try client.verify(request)
+  print(WireJSON.pretty(result))
+  exit(result.passed ? 0 : 1)
+}
+
+func outputCommand(_ words: [String]) throws {
+  let arguments = Arguments(words, flags: ["json"])
+  let ref = arguments.at(0, "REF")
+  let stream = arguments.one("stream") ?? "stdout"
+  var offset = UInt64(clamping: arguments.int("offset") ?? 0)
+  var left = arguments.int("limit").map(Int.init)
+  if arguments.flags.contains("json") {
+    print(WireJSON.pretty(try client.output(ref: ref, stream: stream, offset: offset, limit: left)))
+    return
+  }
+  while left ?? 1 > 0 {
+    let page = try client.output(ref: ref, stream: stream, offset: offset, limit: left, base64: true)
+    FileHandle.standardOutput.write(Data(base64Encoded: page.base64 ?? "") ?? Data())
+    offset += UInt64(page.bytes)
+    if let remaining = left { left = remaining - page.bytes }
+    if page.eof || page.bytes == 0 { break }
+  }
+}
+
 do {
   switch command {
+  case "verify":
+    try verifyCommand(words)
+  case "output":
+    try outputCommand(words)
   case "hello":
     show(try JSONValue(encoding: client.hello))
   case "capacity":

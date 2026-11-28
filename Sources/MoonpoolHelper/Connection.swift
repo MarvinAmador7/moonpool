@@ -18,9 +18,7 @@ struct Connection: Sendable {
     "secret.set": "there is no egress proxy yet, so there is nothing to inject a secret into",
     "secret.list": "there is no egress proxy yet",
     "secret.delete": "there is no egress proxy yet",
-    "verify.run": "create a VM from the template, apply the patch and run the checks with exec.start",
     "vm.manifest": "vm.list and capacity.get carry the limits that exist today",
-    "vm.output": "exec output is streamed in full on the exec's connection",
     "egress.request": "there is no egress proxy yet; VMs have no network device",
   ]
 
@@ -177,6 +175,21 @@ struct Connection: Sendable {
       return try object([:], ms: done.ms)
     case "ws.diff", "ws.log", "ws.changedSince":
       return try await guest(method, params)
+    case "vm.output":
+      struct Params: Decodable {
+        var ref: String
+        var stream: String?
+        var offset: UInt64?
+        var limit: Int?
+        var encoding: String?
+      }
+      let request = try decode(params, Params.self, method)
+      guard ["utf8", "base64"].contains(request.encoding ?? "utf8") else { throw WireError(.invalid, "encoding must be utf8 or base64") }
+      let page = try pool.outputs.read(
+        ref: request.ref, stream: request.stream ?? "stdout", offset: request.offset ?? 0, limit: request.limit ?? OutputStore.maxPage,
+        base64: request.encoding == "base64")
+      guard case .object(let fields) = try JSONValue(encoding: page) else { throw WireError(.internal, "output page") }
+      return try object(fields, ms: Timing(helper: watch.ms))
     case "exec.signal", "exec.resize", "exec.closeStdin":
       struct Params: Decodable { var exec: String }
       let id = try decode(params, Params.self, method).exec
@@ -289,6 +302,9 @@ struct Connection: Sendable {
       return try object(["destroyed": .array(removed.map { .string($0.rawValue) })], ms: Timing(helper: watch.ms))
     case "ws.open", "ws.begin", "ws.commit", "ws.rollback", "ws.branch":
       return try await guest(method, params)
+    case "verify.run":
+      // The result's own `ms` has the phases; nothing is added to it here.
+      return try JSONValue(encoding: try await pool.verify(try decode(params, VerifyRequest.self, method)))
     default:
       throw WireError(.unsupported, "this helper has no method \(method.prefix(60))", hint: "the methods are listed in SPEC §3.2 and §3.4")
     }
@@ -344,10 +360,17 @@ struct Connection: Sendable {
   private func exec(id: UInt64, params: JSONValue) async {
     let watch = Stopwatch()
     let session: any ExecSession
+    // With `keepOutput`, what is streamed to the client is also kept on the host, up to
+    // `outputCapBytes` (default 8 MiB) per stream, and the exit event names it in `outputRef`.
+    var kept: OutputWriter?
     do {
       let request = try decode(params, ExecRequest.self, "exec.start")
       guard !request.argv.isEmpty else { throw WireError(.invalid, "exec.start needs a non-empty argv") }
-      session = try await vm(params, "exec.start").execSession(request)
+      let target = try vm(params, "exec.start")
+      if params["keepOutput"]?.boolValue == true {
+        kept = try server.pool.outputs.create(cap: UInt64(max(1, request.outputCapBytes ?? 8 << 20)))
+      }
+      session = try await target.execSession(request)
     } catch {
       await fail(id, error)
       return
@@ -395,13 +418,16 @@ struct Connection: Sendable {
           try await acknowledge()
         case .stdout(let data):
           try await acknowledge()
+          try kept?.append(data, stderr: false)
           try await channel.send(Frame(type: .stdout, payload: data))
         case .stderr(let data):
           try await acknowledge()
+          try kept?.append(data, stderr: true)
           try await channel.send(Frame(type: .stderr, payload: data))
         case .exit(var status):
           try await acknowledge()
           status.exec = execID
+          status.outputRef = kept?.ref
           status.ms = Timing(helper: watch.ms, guest: status.cost?.wallMs)
           try await channel.send(.event("exit", status))
           return

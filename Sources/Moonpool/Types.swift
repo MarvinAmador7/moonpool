@@ -97,12 +97,12 @@ public struct ExecOptions: Sendable {
   /// Bytes of each output stream the agent delivers before it drops the rest and only counts.
   public var outputCap: Int?
   public var workspace: String?
-  public var branch: String?
+  public var branch: TxRef?
   public var killGroup = true
 
   public init(
     env: [String: String] = [:], cwd: String? = nil, user: String? = nil, tty: TTY? = nil, stdin: Bool = false,
-    timeout: Duration? = nil, outputCap: Int? = nil, workspace: String? = nil, branch: String? = nil
+    timeout: Duration? = nil, outputCap: Int? = nil, workspace: String? = nil, branch: TxRef? = nil
   ) {
     self.env = env
     self.cwd = cwd
@@ -177,6 +177,13 @@ public struct MoonpoolOptions: Sendable {
   public var consoleLogCap: Int = 8 << 20
   /// The most `copyOut` accepts when the caller sets no limit.
   public var copyOutCap: UInt64 = 16 << 30
+  /// The largest patch file `verify` sends to a guest.
+  public var patchCap: UInt64 = 4 << 30
+  /// How long past its deadline a verification waits for the guest before it drops the connection.
+  /// The guest enforces timeouts; this catches one that does not.
+  public var verifyGrace: Duration = .seconds(5)
+  /// The most `<home>/outputs` may hold. The oldest output is deleted first.
+  public var outputStoreCap: UInt64 = 2 << 30
 
   public init() {}
 }

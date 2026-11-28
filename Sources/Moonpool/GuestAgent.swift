@@ -59,6 +59,9 @@ protocol GuestAgent: Sendable {
   func copyOut(path: String, maxBytes: UInt64, sink: @Sendable (Data) async throws -> Void) async throws -> (bytes: UInt64, guestMs: Double?, roundTripMs: Double)
   /// A call whose answer is a JSON result followed by data frames (`ws.export`).
   func stream(_ method: String, _ params: JSONValue, maxBytes: UInt64, sink: @Sendable (Data) async throws -> Void) async throws -> (result: JSONValue, bytes: UInt64, roundTripMs: Double)
+  /// A call that is followed by data frames, an empty one last, and answered after them (`ws.apply`).
+  /// `timeoutMs` covers the whole exchange.
+  func upload(_ method: String, _ params: JSONValue, source: @Sendable () async throws -> Data?, timeoutMs: Int) async throws -> (reply: GuestReply, bytes: UInt64)
 }
 
 /// The agent of SPEC §3.5: framed JSON and byte streams, one connection per request.
@@ -68,13 +71,13 @@ protocol GuestAgent: Sendable {
 struct FramedGuestAgent: GuestAgent {
   let transport: GuestTransport
 
-  private static let requestID: UInt64 = 2
+  static let requestID: UInt64 = 2
 
   /// Opens a connection and sends one request. Its reply is left for the caller.
   ///
   /// `hello` is not repeated here: the agent is greeted once after a boot and once after a restore, and
   /// answers every other connection directly.
-  private func open(_ method: String, _ params: JSONValue, timeoutMs: Int) async throws -> FrameChannel {
+  func open(_ method: String, _ params: JSONValue, timeoutMs: Int) async throws -> FrameChannel {
     let channel = FrameChannel(fd: try await transport.connect(), label: "guest")
     do {
       try await channel.send(.request(id: Self.requestID, method: method, params: params))
@@ -226,6 +229,12 @@ struct FramedGuestAgent: GuestAgent {
         case .failure(Self.requestID, let error):
           throw error
         case .event("end", let body):
+          // The agent ends a stream it could not finish with the reason in the end event.
+          if let failure = body["error"], !failure.isNull {
+            let reason = (try? failure.decode(MoonpoolError.self)) ?? MoonpoolError(.internal, "the agent gave no reason")
+            throw MoonpoolError(
+              reason.code, "\(method) stopped after \(received) bytes: \(reason.message)", hint: "what arrived is incomplete and must not be used")
+          }
           guard let claimed = body["bytes"]?.intValue, claimed >= 0 else {
             throw MoonpoolError(.internal, "the agent's end event has no byte count")
           }
@@ -243,6 +252,73 @@ struct FramedGuestAgent: GuestAgent {
       case .stdin, .stdout, .stderr:
         throw MoonpoolError(.internal, "unexpected frame type \(frame.type.rawValue) from the agent during \(method)")
       }
+    }
+  }
+}
+
+extension FramedGuestAgent {
+  func upload(_ method: String, _ params: JSONValue, source: @Sendable () async throws -> Data?, timeoutMs: Int) async throws -> (reply: GuestReply, bytes: UInt64) {
+    let watch = Stopwatch()
+    let channel = try await open(method, params, timeoutMs: timeoutMs)
+    defer { channel.close() }
+    // The agent may refuse the stream at its first bytes, or never read it at all. The reply is awaited
+    // while the bytes are sent, and its deadline closes the channel, which also unblocks a stuck send.
+    let answered = Locked(false)
+    let reader = Task { () throws -> WireMessage in
+      do {
+        let message = try await channel.receiveMessage(timeoutMs: timeoutMs)
+        answered.withLock { $0 = true }
+        return message
+      } catch {
+        answered.withLock { $0 = true }
+        channel.close()
+        throw error
+      }
+    }
+    defer { reader.cancel() }
+
+    var sent: UInt64 = 0
+    var complete = false
+    var sendError: (any Error)?
+    do {
+      sending: while let chunk = try await source() {
+        var offset = chunk.startIndex
+        while offset < chunk.endIndex {
+          if answered.withLock({ $0 }) { break sending }
+          let end = min(chunk.endIndex, offset + WireLimits.maxPayload)
+          try await channel.send(Frame(type: .data, payload: chunk[offset..<end]))
+          sent += UInt64(end - offset)
+          offset = end
+        }
+      }
+      if !answered.withLock({ $0 }) {
+        try await channel.send(Frame(type: .data))
+        complete = true
+      }
+    } catch let error as MoonpoolError where error.code == .unavailable {
+      sendError = error  // the agent hung up, or the deadline closed the channel; the reader knows which
+    } catch {
+      channel.close()
+      throw error
+    }
+
+    let message: WireMessage
+    do { message = try await reader.value } catch let error as MoonpoolError where error.code == .timeout {
+      throw MoonpoolError(
+        .timeout, "the agent did not answer \(method) within \(timeoutMs) ms (\(sent) bytes sent); the connection was dropped",
+        hint: "treat the VM as suspect")
+    } catch {
+      throw sendError ?? error
+    }
+    switch message {
+    case .failure(Self.requestID, let error):
+      throw error
+    case .result(Self.requestID, let value) where complete:
+      return (GuestReply(result: value, roundTripMs: watch.ms), sent)
+    case .result:
+      throw MoonpoolError(.internal, "the agent answered \(method) before the stream ended, after \(sent) bytes")
+    default:
+      throw MoonpoolError(.internal, "the agent answered \(method) with something that is not its reply")
     }
   }
 }
@@ -373,6 +449,7 @@ final class FramedExecSession: ExecSession, @unchecked Sendable {
     status.truncated = truncated == StreamBytes() ? nil : truncated
     status.ms = nil
     status.exec = nil
+    status.outputRef = nil
     return status
   }
 
