@@ -5,6 +5,8 @@
 //! the rootfs; the agent itself never enters it.
 
 #[cfg(target_os = "linux")]
+mod btrfs;
+#[cfg(target_os = "linux")]
 mod cgroup;
 #[cfg(target_os = "linux")]
 mod conn;
@@ -21,9 +23,15 @@ mod patch;
 #[cfg(target_os = "linux")]
 mod sys;
 #[cfg(target_os = "linux")]
+mod tree;
+#[cfg(target_os = "linux")]
 mod user;
 #[cfg(target_os = "linux")]
 mod ws;
+#[cfg(target_os = "linux")]
+mod ws_overlay;
+#[cfg(target_os = "linux")]
+mod ws_snap;
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
@@ -112,6 +120,16 @@ mod agent {
         }
     }
 
+    /// Whether the device holds a btrfs filesystem: its superblock, at 64 KiB,
+    /// has the magic `_BHRfS_M` at byte 64.
+    fn is_btrfs(device: &str) -> bool {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut magic = [0u8; 8];
+        fs::File::open(device)
+            .and_then(|mut f| f.seek(SeekFrom::Start(0x10040)).and_then(|_| f.read_exact(&mut magic)))
+            .is_ok_and(|_| &magic == b"_BHRfS_M")
+    }
+
     fn mount_rootfs() -> io::Result<()> {
         // The disk is a built-in virtio device and is normally there
         // already; allow for a slow probe.
@@ -124,7 +142,14 @@ mod agent {
         }
         // discard: blocks the guest frees are freed in the host's sparse
         // image too. noatime: reading the lower layers writes nothing.
-        sys::mount(Some(DISK), ROOT, Some("ext4"), libc::MS_NOATIME, Some("discard"))?;
+        let btrfs = is_btrfs(DISK);
+        if btrfs {
+            // discard=async: freed blocks are returned to the host in batches, off the write path.
+            sys::mount(Some(DISK), ROOT, Some("btrfs"), libc::MS_NOATIME, Some("discard=async"))?;
+        } else {
+            sys::mount(Some(DISK), ROOT, Some("ext4"), libc::MS_NOATIME, Some("discard"))?;
+        }
+        ws::use_snapshots(btrfs);
         for (dir, mode) in [("proc", 0o555), ("sys", 0o555), ("dev", 0o755), ("run", 0o755), ("tmp", 0o1777), (".moonpool", 0o700)] {
             let p = format!("{ROOT}/{dir}");
             if fs::symlink_metadata(&p).is_err() {
@@ -513,7 +538,7 @@ mod agent {
             "uptimeMs": sys::round3(sys::boot_clock_ms()),
             "generation": GENERATION.load(Ordering::SeqCst),
             "frozen": FROZEN.load(Ordering::SeqCst),
-            "overlay": ws::overlay_features(),
+            "workspaces": ws::mechanism(),
         })
     }
 

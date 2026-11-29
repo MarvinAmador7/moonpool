@@ -145,6 +145,8 @@ public struct VMStats: Codable, Sendable, Equatable {
   public var state: VMState
   /// `phys_footprint` of the VM's `com.apple.Virtualization.VirtualMachine` process. `nil` when it is not running.
   public var hostFootprintBytes: UInt64?
+  /// That process's id, while the VM runs. Killing it is a power cut for the guest.
+  public var hostPid: Int32?
   /// Blocks the disk image occupies on the host volume (shared clone blocks are counted in every clone).
   public var diskAllocatedBytes: UInt64
   public var diskLogicalBytes: UInt64

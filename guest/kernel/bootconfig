@@ -1,0 +1,11 @@
+# Kernel parameters built into the Image (CONFIG_BOOT_CONFIG_EMBED, CONFIG_BOOT_CONFIG_FORCE). They
+# are applied before the command line the helper passes, so the command line can override them.
+# See README.md for what each one buys.
+
+# Probe the virtio-pci devices in parallel. Each probe waits 5-9 ms on Virtualization.framework,
+# and a guest has five of them.
+kernel.driver_async_probe = "virtio-pci"
+
+# Keep RCU grace periods expedited after boot. A normal grace period takes 1-3 ticks (4-12 ms) on
+# an idle guest, and the first mount of the root disk waits for several.
+kernel.rcupdate.rcu_expedited = 1

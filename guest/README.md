@@ -29,7 +29,7 @@ Every exec is one `clone3` into a new mount namespace, a new PID namespace and i
 
 Execs run as uid 1000 unless `user` says otherwise (a name from the rootfs's `/etc/passwd`, `uid` or `uid:gid`). Root has to be asked for by name. Root inside an exec is real root in the guest: the namespaces keep execs out of each other's way, they are not a security boundary. The VM is.
 
-`/.moonpool` on the disk holds the workspace layers. Execs see an empty read-only directory there.
+`/.moonpool` on the disk holds the workspace snapshots or layers. Execs see an empty read-only directory there.
 
 ## Protocol notes
 
@@ -51,7 +51,7 @@ Requests are `{id, method, params}`; answers are `{id, result}` or `{id, error: 
 
 ## Workspaces
 
-A workspace is a directory managed as a stack of overlayfs layers:
+A workspace is a directory with transactions, branches and an undo log. The agent keeps it in one of two ways, chosen by the root disk's filesystem: **snapshots** on btrfs (`ws_snap.rs`), which is where templates are moving, and **overlayfs layers** on ext4 (`ws_overlay.rs`), the older way. The calls and their answers are the same. "On a btrfs disk" below says what differs; the rest of this section describes the layers.
 
 ```
 ws.open {path}                      -> {ws, base, path, head}
@@ -82,7 +82,22 @@ A transaction or branch is named by its id or by the name it was given; a name m
 - **apply** takes that stream and replays it onto the head (or onto `branch`) as ordinary writes, so it lands in the current transaction and can be rolled back. It refuses a patch whose `base` differs from the workspace's unless `force` is set. Every name is resolved with the workspace as the root: `..` is refused and a symlink in the patch cannot lead outside the workspace.
 - **log** is the undo tree: every transaction and branch ever made, with its parent, state (`open`, `committed`, `rolledBack`) and `changed`. `changed` counts the entries in the transaction's layer that are not directories: files written plus names deleted. It is cheap (no lookups in lower layers) and so slightly coarser than `diff`'s `total`.
 
-### What a running process sees across begin, commit and rollback
+### On a btrfs disk: snapshots
+
+`stats` says which mechanism a VM uses: `workspaces: {kind: "snapshots" | "layers"}`.
+
+- **The tree stays where it is.** Nothing is mounted over the workspace and nothing is switched. A process keeps its working directory, its open files, its file watches and every inode number through `begin`, `commit` and `rollback`, and sees each change as an ordinary change to the files.
+- **A transaction covers a subvolume**, the workspace's *volume* (`volume` in `ws.open`'s answer). Templates make `/work` a subvolume, so the volume of `/work/repo` is `/work`, and a package cache at `/work/.cache` is rolled back with the project and can be hard-linked into it. `diff`, `changedSince` and `export` list only what is inside the workspace directory, in its own paths. A subvolume holds one workspace. Opening a directory that is not in a subvolume of its own makes it one: an empty or missing directory at once, one with content by copying it into a new subvolume (sharing its blocks) and renaming that into place.
+- **begin** takes a read-only snapshot (`/.moonpool/ws/<id>/s/t<n>`). **commit** deletes it; `flattened` is always true and `flatten` is ignored.
+- **diff** asks btrfs which inodes were written after the snapshot (a tree search bounded by transaction id), finds their paths, and compares those entries with the snapshot. Its cost follows what changed. It first commits the filesystem (`syncfs`), so it flushes what the command wrote. A rename is a `deleted` and an `added`. A file with several names inside the workspace is listed under each. A rewrite that keeps a file's size and time is still listed, because its data extents are new.
+- **rollback** computes that difference and undoes it in place: names the snapshot lacks are removed, names it has are recreated sharing the snapshot's blocks (hard links as hard links), and a file that is still the same inode gets its old bytes back without being replaced. Every exec is frozen meanwhile. `undone` in the answer counts the operations.
+- **A rollback survives a power cut.** The intent is written (with `fsync`) before the first change, and the operation is repeatable; at the next boot the agent finishes it before it answers anything. A cut before the intent reached the disk leaves the transaction open and the tree untouched.
+- **A full disk.** While a snapshot exists, deleting files frees nothing. `begin` and `branch` are refused (`noSpace`) with less than 128 MiB free. Rollback works on a full disk: it removes before it recreates, and the agent keeps a 64 MiB file (`/.moonpool/ballast`) that it deletes when it needs room and makes again afterwards.
+- **branch** takes one read-only snapshot and makes each branch a writable snapshot of it, so branches start identical even while processes write. A branch's exec has its snapshot bound over the volume. No `trunk` transaction is made; `trunk` in the answer is the head.
+- **changed** in exit events and the log is the count of `diff`'s entries that are not directories.
+- Not handled: a subvolume the guest creates inside the workspace is not covered by transactions.
+
+### What a running process sees across begin, commit and rollback (layers)
 
 Nothing is killed and nothing is unmounted from under a process. The agent attaches the new head *beneath* the current one (`move_mount` with `MOVE_MOUNT_BENEATH`) and then detaches the current one lazily; both steps propagate into every exec's mount namespace. For a process that was already running:
 

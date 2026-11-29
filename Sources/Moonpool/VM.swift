@@ -884,6 +884,7 @@ public actor VM {
     stats.egress = egress.status
     if let machine, let pid = await machine.hostPid() {
       stats.hostFootprintBytes = HostProcess.physFootprint(pid: pid)
+      stats.hostPid = pid
     }
     if state == .running, let agent {
       stats.guest = try? await agent.call("stats", [:], timeoutMs: 2000).result
