@@ -40,7 +40,6 @@ use crate::diff::Entry;
 use crate::files::{self, ROOT};
 use crate::sys;
 use crate::tree;
-use crate::ws::ExecView;
 use moonpool_proto::msg::{Change, ChangeKind, TxInfo, TxKind, TxRef, TxState, WsParams};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -52,7 +51,17 @@ use std::os::unix::fs::DirEntryExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use crate::ws_overlay::STORE;
+/// The agent's own view of `/.moonpool` on the rootfs.
+pub const STORE: &str = "/run/mp/store";
+
+/// What an exec with `ws` (and maybe `branch`) needs to know.
+pub struct ExecView {
+    /// The workspace path inside the rootfs; for a branch, its volume.
+    pub path: String,
+    /// The branch's snapshot to bind over it, for a branch's exec.
+    pub branch_mount: Option<String>,
+    pub tx: u64,
+}
 
 const MAX_BRANCHES: u32 = 64;
 /// Open transactions nested inside one another. Each holds a snapshot.

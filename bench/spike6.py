@@ -8,7 +8,7 @@ Usage: spike6.py [vms=20] [wakes=80]. Every VM is destroyed.
 import os, random, sys, time
 from mpbench import *
 
-TEMPLATE = "node22"
+TEMPLATE = os.environ.get("MP_TEMPLATE", "node22")
 CPUS, MEM = 1, 1024   # the scheduler caps vCPUs at twice the host cores: 12 two-vCPU VMs fill the mini
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 20
 WAKES = int(sys.argv[2]) if len(sys.argv) > 2 else 80

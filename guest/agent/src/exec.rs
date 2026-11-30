@@ -52,7 +52,7 @@ struct Setup {
     proc_at: CString,
     /// A fresh `boot_id` to bind over the new `/proc`'s, after a restore.
     boot_id: Option<(CString, CString)>,
-    /// The workspace path under `ROOT`, and the branch overlay to bind there.
+    /// The workspace path under `ROOT`, and the branch's snapshot to bind there.
     branch: Option<(CString, CString)>,
     cwd: CString,
     argv: Vec<*const libc::c_char>,
@@ -612,7 +612,6 @@ pub fn start(conn: &mut Conn, id: &Value, p: ExecStart, t0: f64) -> R<()> {
     conn.shutdown();
     let _ = input.join();
     drop(cg);
-    ws::gc_all();
     sent?;
     Ok(())
 }

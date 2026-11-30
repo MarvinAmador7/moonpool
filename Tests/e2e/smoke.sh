@@ -5,7 +5,7 @@
 #
 #   <bin dir>         holds a signed moonpoold and mp (scripts/build.sh <bin dir>)
 #   <initramfs.cpio>  carries moonpool-agent (scripts/build-guest.sh)
-#   <rootfs.img>      a raw ext4 image with a shell, to use as the template
+#   <rootfs.img>      a raw btrfs image with a shell, to use as the template (scripts/build-template.sh)
 #   <scratch dir>     on APFS; the Moonpool home is made inside it and removed at the end
 #
 # It boots 512 MiB VMs, two at a time at most (a verification makes one of its own), stops them all and

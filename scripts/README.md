@@ -3,14 +3,14 @@
 (The guest kernel is built by `scripts/build-kernel.sh`: see `guest/kernel/README.md`.)
 
 `build-template.sh` builds the root disks Moonpool clones for each VM (SPEC.md §2, `templates/<name>/`):
-a raw sparse image, 8 GiB logical, and a `meta.json` next to it. The filesystem is ext4 (the default)
-or btrfs (`MP_FS=btrfs`, see "btrfs templates" below).
+a raw sparse image, 8 GiB logical, and a `meta.json` next to it. The filesystem is btrfs (see "btrfs templates"
+below), which workspaces need; `MP_FS=ext4` builds ext4 images instead.
 
 ```sh
 scripts/build-template.sh <out-dir>                    # both templates
 scripts/build-template.sh <out-dir> node22             # only the base
 scripts/build-template.sh <out-dir> node22-workload    # only the workload (still provisions the base)
-MP_FS=btrfs scripts/build-template.sh <out-dir>        # node22-btrfs and node22-workload-btrfs
+MP_FS=ext4 scripts/build-template.sh <out-dir>         # node22-ext4 and node22-workload-ext4
 ```
 
 It needs Docker with linux/arm64 containers (OrbStack on a Mac) and nothing else: no sudo, nothing
@@ -67,8 +67,8 @@ stays untouched until the guest writes. Nothing in the image stops `mount -o dis
 
 ## btrfs templates
 
-`MP_FS=btrfs` builds the same two roots as btrfs images, named `node22-btrfs` and
-`node22-workload-btrfs` so both kinds can sit in one home (`MP_TEMPLATE_SUFFIX` replaces `-btrfs`). They
+The default build makes btrfs images (`MP_FS=ext4` makes the same two roots as ext4, named `node22-ext4`
+and `node22-workload-ext4`; `MP_TEMPLATE_SUFFIX` replaces the suffix). The btrfs ones
 need a guest kernel with btrfs: `scripts/build-kernel.sh` (`guest/kernel/README.md`); the Kata kernel has
 none.
 

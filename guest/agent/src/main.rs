@@ -29,7 +29,6 @@ mod user;
 #[cfg(target_os = "linux")]
 mod ws;
 #[cfg(target_os = "linux")]
-mod ws_overlay;
 #[cfg(target_os = "linux")]
 mod ws_snap;
 
@@ -141,7 +140,7 @@ mod agent {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         // discard: blocks the guest frees are freed in the host's sparse
-        // image too. noatime: reading the lower layers writes nothing.
+        // image too. noatime: reading a file writes nothing.
         let btrfs = is_btrfs(DISK);
         if btrfs {
             // discard=async: freed blocks are returned to the host in batches, off the write path.
@@ -170,16 +169,11 @@ mod agent {
 
         // The workspace store: the agent reaches it under /run/mp/store,
         // and execs find an empty directory they cannot read in its place.
-        for d in ["/run/mp", ws::STORE, ws::BRANCHES, ws::HUB] {
+        for d in ["/run/mp", ws::STORE] {
             mkdir(d, 0o700);
-        }
-        if let Ok(c) = sys::cstr(ws::HUB) {
-            unsafe { libc::chmod(c.as_ptr(), 0o555) };
         }
         sys::mount(Some(&format!("{ROOT}/.moonpool")), ws::STORE, None, libc::MS_BIND, None)?;
         sys::mount(Some("tmpfs"), &format!("{ROOT}/.moonpool"), Some("tmpfs"), libc::MS_RDONLY | nsx, Some("size=4k,mode=000"))?;
-        sys::mount(Some(ws::BRANCHES), ws::BRANCHES, None, libc::MS_BIND, None)?;
-        sys::mount(None, ws::BRANCHES, None, libc::MS_SHARED, None)?;
         Ok(())
     }
 

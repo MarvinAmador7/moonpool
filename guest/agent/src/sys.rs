@@ -4,7 +4,7 @@
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -80,146 +80,6 @@ pub fn umount(target: &str, flags: libc::c_int) -> io::Result<()> {
     cvt(unsafe { libc::umount2(t.as_ptr(), flags) } as libc::c_long).map(|_| ())
 }
 
-const FSOPEN_CLOEXEC: libc::c_uint = 1;
-const FSMOUNT_CLOEXEC: libc::c_uint = 1;
-const FSCONFIG_SET_STRING: libc::c_uint = 1;
-const FSCONFIG_CMD_CREATE: libc::c_uint = 6;
-const MOVE_MOUNT_F_EMPTY_PATH: libc::c_uint = 0x4;
-const MOVE_MOUNT_BENEATH: libc::c_uint = 0x200;
-
-/// What the kernel logged on a filesystem context, e.g. overlayfs saying
-/// which option it refused.
-fn fs_log(fd: RawFd) -> String {
-    let mut out = String::new();
-    let mut buf = [0u8; 512];
-    loop {
-        let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
-        if n <= 0 {
-            break;
-        }
-        if !out.is_empty() {
-            out.push_str("; ");
-        }
-        out.push_str(String::from_utf8_lossy(&buf[..n as usize]).trim());
-    }
-    out
-}
-
-/// An overlay to mount: lower layers top first, and the upper and work
-/// directories.
-pub struct Overlay<'a> {
-    pub lowers: &'a [String],
-    pub upper: &'a str,
-    pub work: &'a str,
-    /// `index=on`, which makes the kernel refuse an upper or work directory
-    /// another overlay still has mounted. Used only to probe.
-    pub exclusive: bool,
-}
-
-/// Builds an overlay and returns it as a detached mount. `redirect_dir` and
-/// `metacopy` are off: with them the upper directory is no longer a
-/// complete record of what changed, and `diff` and `export` read the upper.
-pub fn overlay(o: &Overlay) -> io::Result<OwnedFd> {
-    let fs = cvt(unsafe { libc::syscall(libc::SYS_fsopen, c"overlay".as_ptr(), FSOPEN_CLOEXEC) })?;
-    let fs = unsafe { OwnedFd::from_raw_fd(fs as RawFd) };
-    let set = |key: &CStr, val: &str| -> io::Result<()> {
-        let v = cstr(val)?;
-        let r = unsafe {
-            libc::syscall(
-                libc::SYS_fsconfig,
-                fs.as_raw_fd(),
-                FSCONFIG_SET_STRING,
-                key.as_ptr(),
-                v.as_ptr(),
-                0,
-            )
-        };
-        cvt(r).map(|_| ()).map_err(|e| {
-            let log = fs_log(fs.as_raw_fd());
-            io::Error::new(e.kind(), format!("overlay option {}={val}: {e} {log}", key.to_string_lossy()))
-        })
-    };
-    for l in o.lowers {
-        set(c"lowerdir+", l)?;
-    }
-    set(c"upperdir", o.upper)?;
-    set(c"workdir", o.work)?;
-    set(c"redirect_dir", "off")?;
-    set(c"metacopy", "off")?;
-    set(c"index", if o.exclusive { "on" } else { "off" })?;
-    let r = unsafe {
-        libc::syscall(
-            libc::SYS_fsconfig,
-            fs.as_raw_fd(),
-            FSCONFIG_CMD_CREATE,
-            std::ptr::null::<libc::c_char>(),
-            std::ptr::null::<libc::c_char>(),
-            0,
-        )
-    };
-    if r < 0 {
-        let e = io::Error::last_os_error();
-        let log = fs_log(fs.as_raw_fd());
-        // Keep the errno: the in-use probe looks for EBUSY.
-        return Err(match e.raw_os_error() {
-            Some(code) if log.is_empty() => io::Error::from_raw_os_error(code),
-            Some(code) => OsErrorWith::new(code, format!("overlay: {e} ({log})")),
-            None => e,
-        });
-    }
-    let m = cvt(unsafe { libc::syscall(libc::SYS_fsmount, fs.as_raw_fd(), FSMOUNT_CLOEXEC, 0) })?;
-    Ok(unsafe { OwnedFd::from_raw_fd(m as RawFd) })
-}
-
-/// An error that keeps an errno readable through `errno_in` while carrying
-/// a longer message.
-#[derive(Debug)]
-struct OsErrorWith {
-    code: i32,
-    msg: String,
-}
-
-impl OsErrorWith {
-    fn new(code: i32, msg: String) -> io::Error {
-        io::Error::new(io::Error::from_raw_os_error(code).kind(), OsErrorWith { code, msg })
-    }
-}
-
-impl std::fmt::Display for OsErrorWith {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.msg)
-    }
-}
-
-impl std::error::Error for OsErrorWith {}
-
-/// The errno behind an error, whether raw or wrapped by `overlay`.
-pub fn errno_in(e: &io::Error) -> i32 {
-    if let Some(c) = e.raw_os_error() {
-        return c;
-    }
-    e.get_ref().and_then(|r| r.downcast_ref::<OsErrorWith>()).map_or(0, |w| w.code)
-}
-
-/// Attaches a detached mount at `target`. With `beneath`, it goes under the
-/// mount that is on top at `target`, so unmounting that one reveals it:
-/// a switch with no moment at which `target` shows neither.
-pub fn attach(mnt: &OwnedFd, target: &str, beneath: bool) -> io::Result<()> {
-    let t = cstr(target)?;
-    let flags = MOVE_MOUNT_F_EMPTY_PATH | if beneath { MOVE_MOUNT_BENEATH } else { 0 };
-    let r = unsafe {
-        libc::syscall(
-            libc::SYS_move_mount,
-            mnt.as_raw_fd(),
-            c"".as_ptr(),
-            libc::AT_FDCWD,
-            t.as_ptr(),
-            flags,
-        )
-    };
-    cvt(r).map(|_| ())
-}
-
 // ---- files -----------------------------------------------------------------
 
 pub const RESOLVE_IN_ROOT: u64 = 0x10;
@@ -280,21 +140,6 @@ pub fn read_trim(path: impl AsRef<Path>) -> Option<String> {
     let mut s = String::new();
     File::open(path).ok()?.read_to_string(&mut s).ok()?;
     Some(s.trim().to_string())
-}
-
-/// `trusted.overlay.opaque` is `y`: the directory hides the one below it.
-pub fn is_opaque(path: &Path) -> bool {
-    let Ok(p) = cpath(path) else { return false };
-    let mut buf = [0u8; 4];
-    let n = unsafe {
-        libc::lgetxattr(p.as_ptr(), c"trusted.overlay.opaque".as_ptr(), buf.as_mut_ptr() as *mut libc::c_void, buf.len())
-    };
-    n == 1 && buf[0] == b'y'
-}
-
-/// Overlayfs marks a deleted name with a character device 0/0.
-pub fn is_whiteout(st: &libc::stat) -> bool {
-    st.st_mode & libc::S_IFMT == libc::S_IFCHR && st.st_rdev == 0
 }
 
 pub fn is_dir(st: &libc::stat) -> bool {

@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Builds Moonpool guest disk templates: raw sparse ext4 or btrfs images plus a meta.json.
+# Builds Moonpool guest disk templates: raw sparse btrfs (or ext4) images plus a meta.json.
 #
 #   scripts/build-template.sh <out-dir> [node22|node22-workload|all]     (default: all)
 #
 # Writes <out-dir>/node22/{disk.img,meta.json} and
 #        <out-dir>/node22-workload/{disk.img,meta.json,patches/*.patch}.
 #
-# MP_FS=btrfs builds btrfs root disks instead (default: ext4) and names them node22-btrfs and
-# node22-workload-btrfs, so both kinds fit in one home. /work is then a subvolume and bun's cache
-# lives in it. MP_MKFS_BTRFS_OPTS replaces the mkfs.btrfs options, MP_TEMPLATE_SUFFIX the "-btrfs".
+# The root disks are btrfs: workspaces (ws.*) are btrfs snapshots. /work is a subvolume and bun's
+# cache lives in it. MP_MKFS_BTRFS_OPTS replaces the mkfs.btrfs options. MP_FS=ext4 builds ext4
+# disks instead, named node22-ext4 and node22-workload-ext4 (MP_TEMPLATE_SUFFIX replaces the
+# "-ext4"); a VM on one runs, without workspaces.
 #
 # Needs only Docker on the host (linux/arm64 containers), no sudo and nothing installed. Every step
 # runs in one short-lived container at a time, limited to $MP_MEMORY and $MP_CPUS. The containers
@@ -73,10 +74,10 @@ DOCKER=${DOCKER:-docker}
 MP_MEMORY=${MP_MEMORY:-3g}
 MP_CPUS=${MP_CPUS:-4}
 MP_KEEP_IMAGES=${MP_KEEP_IMAGES:-0}
-MP_FS=${MP_FS:-ext4}
+MP_FS=${MP_FS:-btrfs}
 case "$MP_FS" in
-  ext4)  SUFFIX=${MP_TEMPLATE_SUFFIX-} ;;
-  btrfs) SUFFIX=${MP_TEMPLATE_SUFFIX--btrfs}
+  ext4)  SUFFIX=${MP_TEMPLATE_SUFFIX--ext4} ;;
+  btrfs) SUFFIX=${MP_TEMPLATE_SUFFIX-}
          MKFS_BTRFS_OPTS=${MP_MKFS_BTRFS_OPTS:-$MKFS_BTRFS_OPTS}
          WL_ENV="$WL_ENV BUN_INSTALL_CACHE_DIR=$BTRFS_BUN_CACHE" ;;
   *) echo "MP_FS must be ext4 or btrfs" >&2; exit 2 ;;

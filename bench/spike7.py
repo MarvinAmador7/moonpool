@@ -12,8 +12,8 @@ import os, subprocess, sys, time
 from mpbench import *
 
 HOME = os.environ["MOONPOOL_HOME"]
-BASE = "node22"
-A_DISK = os.path.join(os.path.dirname(HOME.rstrip("/")), "templates/node22-workload/disk.img")
+BASE = os.environ.get("MP_TEMPLATE", "node22")
+A_DISK = os.environ.get("MP_A_DISK") or os.path.join(os.path.dirname(HOME.rstrip("/")), "templates/node22-workload/disk.img")
 B_TAR, B_LOCK = sys.argv[1], sys.argv[2]
 N = int(sys.argv[3]) if len(sys.argv) > 3 else 10
 TOOLCHAIN = ["--with", "node=22.23.5", "--with", "bun=1.4.5", "--with", "base=" + BASE]
