@@ -519,8 +519,11 @@ mod agent {
                 let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
                 if unsafe { libc::statvfs(p.as_ptr(), &mut st) } == 0 {
                     let bs = st.f_frsize as u64;
+                    // btrfs allocates inodes dynamically and reports f_files == 0; there is no inode
+                    // budget to run out of, so report null rather than a 0 that reads as exhaustion.
+                    let inodes_free = if st.f_files == 0 { json!(null) } else { json!(st.f_ffree as u64) };
                     disk = json!({ "totalBytes": st.f_blocks as u64 * bs, "freeBytes": st.f_bfree as u64 * bs,
-                                   "availBytes": st.f_bavail as u64 * bs, "inodesFree": st.f_ffree as u64 });
+                                   "availBytes": st.f_bavail as u64 * bs, "inodesFree": inodes_free });
                 }
             }
         }
