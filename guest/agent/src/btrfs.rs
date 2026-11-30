@@ -117,7 +117,10 @@ pub struct Touched {
 /// The search skips every tree block older than that, so its cost follows
 /// the amount changed, not the size of the tree. It reads the tree as
 /// committed: `syncfs` first to see what is still in memory.
-pub fn touched_since(fd: RawFd, since: u64) -> io::Result<HashMap<u64, Touched>> {
+///
+/// `limit` bounds the work: once more inodes than that are found the search
+/// stops and the answer is `None`.
+pub fn touched_since(fd: RawFd, since: u64, limit: usize) -> io::Result<Option<HashMap<u64, Touched>>> {
     const BUF: usize = 1 << 20;
     const HEAD: usize = 112; // struct btrfs_ioctl_search_key (104) + __u64 buf_size
     let mut out: HashMap<u64, Touched> = HashMap::new();
@@ -163,6 +166,9 @@ pub fn touched_since(fd: RawFd, since: u64) -> io::Result<HashMap<u64, Touched>>
             (obj, ty, off) = (o, t, f);
             at = item + len;
         }
+        if out.len() > limit {
+            return Ok(None);
+        }
         // Continue after the last key seen.
         if off == u64::MAX {
             if ty == 255 {
@@ -181,7 +187,7 @@ pub fn touched_since(fd: RawFd, since: u64) -> io::Result<HashMap<u64, Touched>>
             t.new_data = true;
         }
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// Every path of inode `ino` in the subvolume `fd` is in, relative to the

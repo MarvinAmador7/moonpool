@@ -162,6 +162,9 @@ struct Delta {
     /// attributes changed.
     dirs: Vec<PathBuf>,
     touched: usize,
+    /// Stop listing once there are more changes than this (0: no bound).
+    cap: usize,
+    over: bool,
 }
 
 /// Names in a directory with their inode numbers and whether each is a directory.
@@ -179,6 +182,10 @@ fn listing(dir: &Path) -> HashMap<std::ffi::OsString, (u64, bool)> {
 impl Delta {
     fn push(&mut self, path: PathBuf, kind: ChangeKind, st: Option<&libc::stat>, same_ino: bool) {
         let (bytes, fmt) = st.map_or((0, 0), |s| (tree::bytes(s), tree::fmt(s)));
+        if self.cap > 0 && self.changes.len() >= self.cap {
+            self.over = true;
+            return;
+        }
         self.changes.push(Raw { path, kind, bytes, fmt, same_ino });
     }
 
@@ -186,7 +193,7 @@ impl Delta {
     fn added(&mut self, newer: &Tree, rel: PathBuf) {
         let Ok(st) = sys::lstat(&newer.at(&rel)) else { return };
         self.push(rel.clone(), ChangeKind::Added, Some(&st), false);
-        if sys::is_dir(&st) {
+        if sys::is_dir(&st) && !self.over {
             let mut names: Vec<_> = listing(&newer.at(&rel)).into_keys().collect();
             names.sort();
             for name in names {
@@ -249,28 +256,69 @@ impl Delta {
 /// What differs between `newer` and `older`, where `older` is a snapshot of
 /// an earlier state of the same subvolume, made in transaction `since`.
 fn delta(newer: &Tree, older: &Tree, since: u64) -> io::Result<Delta> {
-    let touched = btrfs::touched_since(newer.fd.as_raw_fd(), since)?;
+    delta_within(newer, older, since, usize::MAX)?.ok_or_else(|| io::Error::other("unbounded search stopped"))
+}
+
+/// As `delta`, but `None` when more than `limit` inodes were written since
+/// or more than `limit` entries changed: the cost of the answer is then
+/// bounded by `limit`.
+fn delta_within(newer: &Tree, older: &Tree, since: u64, limit: usize) -> io::Result<Option<Delta>> {
+    let Some(touched) = btrfs::touched_since(newer.fd.as_raw_fd(), since, limit)? else { return Ok(None) };
+    let touched: Vec<(u64, Touched)> = touched.into_iter().collect();
+    let part = |inodes: &[(u64, Touched)]| {
+        let mut d = Delta { cap: if limit == usize::MAX { 0 } else { limit }, ..Delta::default() };
+        for (ino, t) in inodes {
+            if d.over {
+                break;
+            }
+            for rel in btrfs::paths_of(newer.fd.as_raw_fd(), *ino) {
+                // Gone again, or the name now holds another inode: skip.
+                let Ok(sa) = sys::lstat(&newer.at(&rel)) else { continue };
+                if sa.st_ino != *ino {
+                    continue;
+                }
+                // The older tree lacks the name or has another inode there: the
+                // directory above changed too, and reports it.
+                let Ok(sb) = sys::lstat(&older.at(&rel)) else { continue };
+                if sb.st_ino != *ino || tree::fmt(&sa) != tree::fmt(&sb) {
+                    continue;
+                }
+                d.same_inode(newer, older, rel, &sa, &sb, t);
+            }
+        }
+        d
+    };
+    // Each inode costs a path lookup and two stats; a large set (a reinstall
+    // of node_modules touches every file in it) is split over the CPUs.
+    let workers = if touched.len() < 4096 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(8) };
     let mut d = Delta { touched: touched.len(), ..Delta::default() };
-    for (ino, t) in &touched {
-        for rel in btrfs::paths_of(newer.fd.as_raw_fd(), *ino) {
-            // Gone again, or the name now holds another inode: skip.
-            let Ok(sa) = sys::lstat(&newer.at(&rel)) else { continue };
-            if sa.st_ino != *ino {
-                continue;
-            }
-            // The older tree lacks the name or has another inode there: the
-            // directory above changed too, and reports it.
-            let Ok(sb) = sys::lstat(&older.at(&rel)) else { continue };
-            if sb.st_ino != *ino || tree::fmt(&sa) != tree::fmt(&sb) {
-                continue;
-            }
-            d.same_inode(newer, older, rel, &sa, &sb, t);
+    if workers == 1 {
+        let one = part(&touched);
+        d.over = one.over;
+        d.changes = one.changes;
+        d.dirs = one.dirs;
+    } else {
+        let parts: Vec<Option<Delta>> = std::thread::scope(|s| {
+            let hs: Vec<_> = touched.chunks(touched.len().div_ceil(workers)).map(|c| s.spawn(|| part(c))).collect();
+            hs.into_iter().map(|h| h.join().ok()).collect()
+        });
+        if parts.iter().any(|p| p.is_none()) {
+            return Err(io::Error::other("a diff worker failed"));
+        }
+        for p in parts.into_iter().flatten() {
+            d.over |= p.over;
+            d.changes.extend(p.changes);
+            d.dirs.extend(p.dirs);
         }
     }
     d.changes.sort_by(|a, b| a.path.cmp(&b.path));
     d.changes.dedup_by(|a, b| a.path == b.path);
     d.dirs.sort();
-    Ok(d)
+    d.dirs.dedup();
+    if d.over {
+        return Ok(None);
+    }
+    Ok(Some(d))
 }
 
 #[derive(Default, Serialize)]
@@ -621,6 +669,19 @@ impl Ws {
             Ok(self.changes(&newer, &older)?.iter().filter(|e| e.fmt != libc::S_IFDIR).count() as u64)
         };
         count().unwrap_or(t.changed)
+    }
+
+    /// `changed_of` for a live transaction, or `None` when it has written
+    /// more than `limit` inodes: counting then costs more than an exit
+    /// event should (`ws.diff` gives the full answer).
+    fn changed_within(&self, t: &Tx, limit: usize) -> Option<u64> {
+        if !Ws::is_live(t) {
+            return Some(t.changed);
+        }
+        let (newer, older) = self.span(t).ok()?;
+        let d = delta_within(&newer, &older, btrfs::created_at(older.fd.as_raw_fd()).ok()?, limit).ok()??;
+        let scope = self.scope();
+        Some(d.changes.iter().filter(|c| c.fmt != libc::S_IFDIR && c.path.strip_prefix(scope).is_ok_and(|p| !p.as_os_str().is_empty())).count() as u64)
     }
 
     fn sync(&self) {
@@ -1264,6 +1325,11 @@ pub fn apply_target(p: &WsParams) -> R<(String, String)> {
     })
 }
 
+/// An exit event counts the transaction's changes only while it has written
+/// at most this many inodes and changed at most this many entries; past it
+/// the event has no `changed`.
+const EXIT_COUNT_LIMIT: usize = 20_000;
+
 pub fn exec_view(ws_id: &str, branch: Option<&TxRef>) -> R<ExecView> {
     with(ws_id, |ws| match branch {
         None => Ok(ExecView { path: ws.meta.path.clone(), branch_mount: None, tx: ws.meta.head }),
@@ -1295,7 +1361,8 @@ pub fn changed_after_exec(ws_id: &str, view: &ExecView) -> Option<u64> {
         let id = if view.branch_mount.is_some() { view.tx } else { ws.meta.head };
         let t = ws.tx(id).ok_or_else(|| Fail::not_found(""))?.clone();
         ws.sync();
-        Ok(ws.changed_of(&t))
+        Ok(ws.changed_within(&t, EXIT_COUNT_LIMIT))
     })
     .ok()
+    .flatten()
 }

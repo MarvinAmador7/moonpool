@@ -94,7 +94,7 @@ A transaction or branch is named by its id or by the name it was given; a name m
 - **A rollback survives a power cut.** The intent is written (with `fsync`) before the first change, and the operation is repeatable; at the next boot the agent finishes it before it answers anything. A cut before the intent reached the disk leaves the transaction open and the tree untouched.
 - **A full disk.** While a snapshot exists, deleting files frees nothing. `begin` and `branch` are refused (`noSpace`) with less than 128 MiB free. Rollback works on a full disk: it removes before it recreates, and the agent keeps a 64 MiB file (`/.moonpool/ballast`) that it deletes when it needs room and makes again afterwards.
 - **branch** takes one read-only snapshot and makes each branch a writable snapshot of it, so branches start identical even while processes write. A branch's exec has its snapshot bound over the volume. No `trunk` transaction is made; `trunk` in the answer is the head.
-- **changed** in exit events and the log is the count of `diff`'s entries that are not directories.
+- **changed** in exit events and the log is the count of `diff`'s entries that are not directories. An exit event leaves it out once the transaction has written more than 20,000 inodes or changed more than 20,000 entries (after a reinstall, say): counting would slow every later command. `ws.diff` and `ws.log` still give it.
 - Not handled: a subvolume the guest creates inside the workspace is not covered by transactions.
 
 ### What a running process sees across begin, commit and rollback (layers)

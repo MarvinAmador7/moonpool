@@ -5,7 +5,10 @@
   B. Transaction steps: begin, diff, rollback, 200 times; and the same toolchain 40 layers deep.
   C. Rollback with a real watcher (tsc --watch) holding the workspace open.
 
-Usage: spike1.py [A] [B] [C]   (default: all). One VM at a time; every VM is destroyed.
+  D. Large transactions: what diff, rollback and the next command cost after a reinstall and after
+     node_modules is renamed.
+
+Usage: spike1.py [A] [B] [C] [D]   (default: all). One VM at a time; every VM is destroyed.
 """
 import os, sys, time, threading
 from mpbench import *
@@ -92,6 +95,28 @@ def part_b():
     destroy(vm)
 
 
+def part_d():
+    vm = "s1d"
+    create(vm, TEMPLATE, CPUS, MEM)
+    w = ws_open(vm)
+    log("## D large transactions")
+    cases = (("reinstall", CMDS["reinstall"]), ("rename node_modules", "mv node_modules node_modules.moved"),
+             ("delete node_modules", "rm -rf node_modules"))
+    for label, cmd in cases:
+        for i in range(3):
+            ws("begin", vm, w, "big")
+            e, _ = sh(vm, cmd, ws=w)
+            after = [sh(vm, "true", ws=w)[0] for _ in range(3)]
+            d = ws("diff", vm, w)
+            r = ws("rollback", vm, w)
+            log("%-20s wall=%.0fms round trip=%.0fms changed=%s | next `true` round trip: %s | diff guest=%.0fms entries=%s | rollback guest=%.0fms undone=%s"
+                % (label, e["cost"]["wallMs"], e["ms"]["helper"], e.get("changed"), " ".join("%.0f" % x["ms"]["helper"] for x in after),
+                   gms(d), d["result"]["total"], gms(r), json.dumps(r["result"].get("undone"))))
+    e, _ = sh(vm, "git status --porcelain | wc -l; ls node_modules | wc -l", ws=w, quiet=False)
+    log("after all of it: typecheck exit=%s" % sh(vm, CMDS["typecheck"], ws=w)[0].get("code"))
+    destroy(vm)
+
+
 def reader(p, sink):
     for line in p.stdout:
         sink.append((time.time(), line.rstrip()))
@@ -146,12 +171,13 @@ def part_c():
 
 
 if __name__ == "__main__":
-    parts = sys.argv[1:] or ["A", "B", "C"]
+    parts = sys.argv[1:] or ["A", "B", "C", "D"]
     log("# spike 1, %s, VM %d vCPU %d MiB, template %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), CPUS, MEM, TEMPLATE))
     try:
         if "A" in parts: part_a()
         if "B" in parts: part_b()
         if "C" in parts: part_c()
+        if "D" in parts: part_d()
     finally:
         for v in ("s1a-plain", "s1a-tx", "s1b", "s1c"):
             destroy(v)
