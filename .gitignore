@@ -3,3 +3,4 @@
 *.vzstate
 .DS_Store
 __pycache__/
+research/
