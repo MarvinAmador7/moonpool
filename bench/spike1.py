@@ -7,10 +7,10 @@
 
 Usage: spike1.py [A] [B] [C]   (default: all). One VM at a time; every VM is destroyed.
 """
-import sys, time, threading
+import os, sys, time, threading
 from mpbench import *
 
-TEMPLATE = "node22-workload"
+TEMPLATE = os.environ.get("MP_TEMPLATE", "node22-workload")
 CPUS, MEM = 4, 4096
 CMDS = {
     "typecheck": "npx tsc -p packages/ra-core --noEmit",

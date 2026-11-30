@@ -5,10 +5,10 @@ Keep: 8 attempts in <= 2x one attempt's time, and memory <= 2x. Kill: no speedup
 
 Usage: spike2.py [one] [branches] [forks]   (default: all). Every VM is destroyed.
 """
-import sys, time, threading
+import os, sys, time, threading
 from mpbench import *
 
-TEMPLATE = "node22-workload"
+TEMPLATE = os.environ.get("MP_TEMPLATE", "node22-workload")
 N = 8
 BIG = (8, 12288)     # the VM that holds all branches
 SMALL = (2, 2048)    # one VM per attempt, for the disk-fork comparison

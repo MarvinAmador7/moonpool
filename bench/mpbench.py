@@ -11,6 +11,8 @@ ENV = {
     "LANG": "en_US.UTF-8", "NODE_ENV": "test", "BABEL_ENV": "cjs", "CI": "true", "HUSKY": "0",
     "CYPRESS_INSTALL_BINARY": "0",
 }
+# MP_ENV="K=V,K2=V2" adds to every exec's environment (a btrfs template keeps bun's cache inside /work).
+ENV.update(kv.split("=", 1) for kv in os.environ.get("MP_ENV", "").split(",") if "=" in kv)
 REPO = "/work/repo"
 
 
