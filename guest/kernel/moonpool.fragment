@@ -346,3 +346,6 @@ CONFIG_BOOT_CONFIG=y
 CONFIG_BOOT_CONFIG_FORCE=y
 CONFIG_BOOT_CONFIG_EMBED=y
 CONFIG_BOOT_CONFIG_EMBED_FILE="moonpool.bootconfig"
+# The built-in initramfs: /dev/console and /dev/null (guest/kernel/initramfs.list says why).
+CONFIG_INITRAMFS_SOURCE="moonpool.initramfs.list"
+CONFIG_INITRAMFS_COMPRESSION_NONE=y

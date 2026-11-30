@@ -1,0 +1,11 @@
+# The initramfs built into the kernel (CONFIG_INITRAMFS_SOURCE), unpacked before the one the
+# helper passes. It is the kernel's default list (usr/default_cpio_list) plus /dev/null.
+#
+# Why /dev/null: with the virtio devices probed in parallel (bootconfig), the console may not be
+# registered yet when the kernel opens /dev/console for init, and init then starts with
+# descriptors 0-2 closed. Rust's runtime opens /dev/null on them in that case and aborts if it
+# cannot. The agent opens the console itself a moment later.
+dir /dev 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+nod /dev/null 0666 0 0 c 1 3
+dir /root 0700 0 0

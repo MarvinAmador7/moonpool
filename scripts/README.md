@@ -1,17 +1,21 @@
 # Guest disk templates
 
+(The guest kernel is built by `scripts/build-kernel.sh`: see `guest/kernel/README.md`.)
+
 `build-template.sh` builds the root disks Moonpool clones for each VM (SPEC.md §2, `templates/<name>/`):
-a raw sparse ext4 image, 8 GiB logical, and a `meta.json` next to it.
+a raw sparse image, 8 GiB logical, and a `meta.json` next to it. The filesystem is ext4 (the default)
+or btrfs (`MP_FS=btrfs`, see "btrfs templates" below).
 
 ```sh
 scripts/build-template.sh <out-dir>                    # both templates
 scripts/build-template.sh <out-dir> node22             # only the base
 scripts/build-template.sh <out-dir> node22-workload    # only the workload (still provisions the base)
+MP_FS=btrfs scripts/build-template.sh <out-dir>        # node22-btrfs and node22-workload-btrfs
 ```
 
 It needs Docker with linux/arm64 containers (OrbStack on a Mac) and nothing else: no sudo, nothing
 installed on the host. Each step is one container, limited to 3 GB and 4 CPUs (`MP_MEMORY`, `MP_CPUS`).
-The script removes its containers and its two intermediate images (`moonpool-template-build:*`) when it
+The script removes its containers and its intermediate images (`moonpool-template-build:*`) when it
 exits; `MP_KEEP_IMAGES=1` keeps the images. Both templates take about 15 minutes and 5 GB of scratch
 space inside Docker.
 
@@ -61,13 +65,72 @@ The ext4 options: 4 KiB blocks, a journal, `metadata_csum`, `64bit`, `extent`, `
 journal as already zeroed, so the kernel has nothing to initialise on first mount and a fresh clone
 stays untouched until the guest writes. Nothing in the image stops `mount -o discard` or `fstrim`.
 
+## btrfs templates
+
+`MP_FS=btrfs` builds the same two roots as btrfs images, named `node22-btrfs` and
+`node22-workload-btrfs` so both kinds can sit in one home (`MP_TEMPLATE_SUFFIX` replaces `-btrfs`). They
+need a guest kernel with btrfs: `scripts/build-kernel.sh` (`guest/kernel/README.md`); the Kata kernel has
+none.
+
+The layout is the one the workspace code expects (`spike/wsfs/README.md`, candidate A):
+
+- `/` is the top-level subvolume. `/.moonpool` (0700, root) is on it and holds the agent's state.
+- `/work` is a subvolume (id 256) owned by `agent`. It holds the project (`/work/repo`) and bun's cache
+  (`/work/.cache/bun`), so the cache's hard links into `node_modules` stay inside one subvolume: a hard
+  link cannot cross from one subvolume into another.
+- Commands must run with `BUN_INSTALL_CACHE_DIR=/work/.cache/bun`. `meta.json` has it in `env`, and in
+  `workload.env` with the rest of the workload's environment. The build itself installs with it set, so
+  nothing is moved afterwards.
+
+The image is made without a mount and without a privileged container: the root is staged as for ext4,
+streamed into a container of Debian testing (forky, pinned by digest; btrfs-progs 7.3 from a pinned apt
+snapshot) and written by `mkfs.btrfs --rootdir <root> --subvol work --shrink`, then grown to 8 GiB with
+`btrfs filesystem resize --offline max`. Bookworm's btrfs-progs (6.2) cannot do this: subvolumes and hard
+links in `--rootdir` came in 6.12, and the offline resize is not in trixie's 6.14 either. The two steps
+are needed because `--rootdir` sizes the filesystem from its own estimate of the tree and grows the image
+past the size it was given without saying so: 13.9 GB for the workload, whose 489,000 hard-linked files
+it counts once per name.
+
+The build then runs `btrfs check`, and checks that `/work` is subvolume 256 and owned by 1000:1000, that
+the filesystem is exactly as large as the image, that the staged tree arrived with the same number of
+files, directories, symlinks and hard-linked files, and that the filesystem's used bytes fit the tree's
+apparent size (hard links written as copies would not).
+
+The mkfs options, `-m single -d single -s 4096 -n 16384 -K`:
+
+- `-m single`: one copy of metadata. mkfs's default on one device is DUP, which protects against a bad
+  sector under one copy. The image is a file on APFS, where that is not the failure to expect, and DUP
+  doubles every metadata write (each snapshot and commit) and the metadata's share of each clone's
+  private bytes on the host.
+- `-s 4096 -n 16384`: 4 KiB sectors for a 4 KiB-page guest kernel; 16 KiB nodes, the default.
+- `-K`: no discard pass at mkfs; the image file was created empty a moment before. Nothing in the image
+  stops `mount -o discard` or `fstrim` later.
+- No compression: the workloads are CPU-bound, the host stores the image sparse either way, and
+  compressed extents cannot be overwritten in place.
+- Checksums and features are the defaults of btrfs-progs 7.3: crc32c, free-space-tree,
+  block-group-tree (kernel 6.1 or later), no-holes, extref, skinny-metadata. `meta.json` lists the
+  features that ended up in the superblock.
+
+`MP_MKFS_BTRFS_OPTS` replaces the whole option string. It is recorded in `meta.json` (`fs.mkfs_options`)
+and is part of `input_hash`. A layout with mixed block groups, where data and metadata share chunks and a
+full disk cannot be full for one and not the other:
+
+```sh
+MP_FS=btrfs MP_TEMPLATE_SUFFIX=-btrfs-mixed MP_MKFS_BTRFS_OPTS='--mixed -m single -d single -s 4096 -n 4096 -K' \
+  scripts/build-template.sh <out-dir> node22
+```
+
+`--mixed` needs the node size to equal the sector size.
+
 ## Reproducibility
 
 Every input is pinned at the top of the script: the base image digest, the apt snapshot, the Node and Bun
-versions and checksums, the workload commit. `meta.json` records them, the resulting package and tool
+versions and checksums, the workload commit, and for btrfs the image and apt snapshot mkfs runs from and
+the mkfs options. `meta.json` records them, the resulting package and tool
 versions, and `input_hash`, a SHA-256 over the pins and the recipes. The same `input_hash` means the same
 contents; it does not mean the same bytes, because file timestamps and block placement differ between
 builds (`disk.sha256` identifies one build). The filesystem UUID is derived from `input_hash`.
+`MP_HASH_ONLY=1` prints the names and input hashes a run would build, and builds nothing.
 
 To change a template, change the pins or the recipe in the script. To add one, add a recipe that runs
 on top of the `node22` image and call `make_image`.

@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Builds Moonpool guest disk templates: raw sparse ext4 images plus a meta.json.
+# Builds Moonpool guest disk templates: raw sparse ext4 or btrfs images plus a meta.json.
 #
 #   scripts/build-template.sh <out-dir> [node22|node22-workload|all]     (default: all)
 #
 # Writes <out-dir>/node22/{disk.img,meta.json} and
 #        <out-dir>/node22-workload/{disk.img,meta.json,patches/*.patch}.
+#
+# MP_FS=btrfs builds btrfs root disks instead (default: ext4) and names them node22-btrfs and
+# node22-workload-btrfs, so both kinds fit in one home. /work is then a subvolume and bun's cache
+# lives in it. MP_MKFS_BTRFS_OPTS replaces the mkfs.btrfs options, MP_TEMPLATE_SUFFIX the "-btrfs".
 #
 # Needs only Docker on the host (linux/arm64 containers), no sudo and nothing installed. Every step
 # runs in one short-lived container at a time, limited to $MP_MEMORY and $MP_CPUS. The containers
@@ -28,6 +32,28 @@ DISK_SIZE='8G'
 MKFS_OPTS='-t ext4 -m 1 -i 4096 -E assume_storage_prezeroed=1'
 SOURCE_DATE_EPOCH='1792531975'    # timestamp written into the superblock
 
+# btrfs (MP_FS=btrfs). The image is made without a mount, by mkfs.btrfs --rootdir --subvol and an
+# offline resize. That needs a recent btrfs-progs (subvolumes and hard links in --rootdir: 6.12;
+# `filesystem resize --offline`: not in 6.14) and bookworm has 6.2, so mkfs runs in a container of
+# Debian testing with btrfs-progs 7.3 from this snapshot.
+TOOLS_IMAGE='debian@sha256:d337dc50fa1d5493005d8356c64244e64ec221f72204033e93a62845f2358b05' # forky-slim
+TOOLS_APT_SNAPSHOT='20261123T000000Z'
+# -m single -d single: one copy of metadata. The default for one device is DUP, which guards against
+#    a bad sector under one of the copies; the image is a file on APFS, where that is not the failure
+#    to expect, and DUP doubles every metadata write (each snapshot, each commit) and the metadata's
+#    share of a clone's private bytes.
+# -s 4096 -n 16384: the guest kernel has 4 KiB pages; 16 KiB nodes are the default and keep a
+#    node_modules tree shallow. --mixed (data and metadata in the same chunks, for a disk that must
+#    stay usable when full) needs -n 4096.
+# -K: no discard pass over a file that was created empty a moment ago.
+# No compression, the default: the workloads are CPU-bound, the host stores the image sparse either
+#    way, and compressed extents cannot be written in place.
+# Checksums and features are the mkfs defaults (crc32c, free-space-tree, no-holes, extref,
+#    skinny-metadata).
+MKFS_BTRFS_OPTS='-m single -d single -s 4096 -n 16384 -K'
+BTRFS_SUBVOL='work'                # /work: the project (/work/repo) and bun's cache
+BTRFS_BUN_CACHE='/work/.cache/bun' # inside the subvolume, so the cache's hard links into node_modules stay possible
+
 # Workload: react-admin (MIT). Its yarn.lock is migrated by `bun install`, which keeps every version.
 WL_REPO='https://github.com/marmelab/react-admin.git'
 WL_COMMIT='10255afc6a323b8928c1cb8782d991e3c8957750'
@@ -47,6 +73,16 @@ DOCKER=${DOCKER:-docker}
 MP_MEMORY=${MP_MEMORY:-3g}
 MP_CPUS=${MP_CPUS:-4}
 MP_KEEP_IMAGES=${MP_KEEP_IMAGES:-0}
+MP_FS=${MP_FS:-ext4}
+case "$MP_FS" in
+  ext4)  SUFFIX=${MP_TEMPLATE_SUFFIX-} ;;
+  btrfs) SUFFIX=${MP_TEMPLATE_SUFFIX--btrfs}
+         MKFS_BTRFS_OPTS=${MP_MKFS_BTRFS_OPTS:-$MKFS_BTRFS_OPTS}
+         WL_ENV="$WL_ENV BUN_INSTALL_CACHE_DIR=$BTRFS_BUN_CACHE" ;;
+  *) echo "MP_FS must be ext4 or btrfs" >&2; exit 2 ;;
+esac
+T_BASE="node22$SUFFIX"
+T_WL="node22-workload$SUFFIX"
 
 usage() { sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ $# -ge 1 ] || usage
@@ -57,6 +93,7 @@ OUT=$(cd "$1" && pwd)
 RUN="mp-tpl-$$"
 IMG_BASE="moonpool-template-build:node22-$RUN"
 IMG_WL="moonpool-template-build:node22-workload-$RUN"
+IMG_TOOLS="moonpool-template-build:tools-$RUN"
 LIMITS=(--memory "$MP_MEMORY" --cpus "$MP_CPUS")
 
 log() { printf '\n== %s\n' "$*" >&2; }
@@ -64,8 +101,8 @@ sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -
 
 cleanup() {
   code=$?
-  for c in base wl verify image; do "$DOCKER" rm -f "$RUN-$c" >/dev/null 2>&1 || true; done
-  if [ "$MP_KEEP_IMAGES" != 1 ]; then "$DOCKER" rmi -f "$IMG_BASE" "$IMG_WL" >/dev/null 2>&1 || true; fi
+  for c in base wl verify image tools stage; do "$DOCKER" rm -f "$RUN-$c" >/dev/null 2>&1 || true; done
+  if [ "$MP_KEEP_IMAGES" != 1 ]; then "$DOCKER" rmi -f "$IMG_BASE" "$IMG_WL" "$IMG_TOOLS" >/dev/null 2>&1 || true; fi
   exit $code
 }
 trap cleanup EXIT
@@ -416,17 +453,190 @@ index 3f12bfa..b9036ad 100644
 EOS
 }
 
+# ---- btrfs: the same root, staged in the template's container and made into an image in another --
+
+# Runs as root with no network in a container of the template's own image: stages the root as
+# recipe_image does, adds the btrfs layout, and writes everything of meta.json but the disk and
+# the filesystem to /out/meta.partial.json.
+recipe_stage_btrfs() { cat <<'EOS'
+set -euo pipefail
+umask 022
+mkdir -p /stage/rootfs
+tar -C / --one-file-system --exclude=./stage --exclude=./out --exclude=./.dockerenv --exclude='./tmp/*' -cf - . \
+  | tar -C /stage/rootfs --numeric-owner -xpf -
+cd /stage/rootfs
+rm -f etc/hosts etc/hostname etc/resolv.conf
+printf '127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n' > etc/hosts
+echo moonpool > etc/hostname
+: > etc/resolv.conf     # no NIC in the guest; the agent fills this in if it ever needs to
+: > etc/machine-id
+mkdir -p dev proc sys run tmp
+chmod 1777 tmp
+install -d -m 700 -o 0 -g 0 .moonpool                 # the agent's workspace state, on the root subvolume
+install -d -m 755 -o 1000 -g 1000 "./$BTRFS_SUBVOL/.cache" "./$BTRFS_BUN_CACHE"
+cd /
+
+python3 - <<'PY'
+import json, os, subprocess, time
+def sh(c): return subprocess.run(c, shell=True, capture_output=True, text=True).stdout.strip()
+env = os.environ
+osr = dict(l.strip().split('=', 1) for l in open('/etc/os-release') if '=' in l)
+root = '/stage/rootfs'
+pk = {}
+for line in sh("dpkg-query -W -f '${Package} ${Version}\\n' " + env['APT_PACKAGES']).splitlines():
+    n, v = line.split(' ', 1); pk[n] = v
+meta = {
+  'schema': 1,
+  'name': env['TPL_NAME'],
+  'input_hash': 'sha256:' + env['INPUT_HASH'],
+  'built_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+  'os': {'id': osr['ID'], 'codename': osr.get('VERSION_CODENAME'), 'version': open('/etc/debian_version').read().strip(),
+         'pretty_name': osr['PRETTY_NAME'].strip('"'), 'arch': sh('dpkg --print-architecture'), 'libc': sh('ldd --version | head -1')},
+  'tools': {'node': sh('node --version').lstrip('v'), 'npm': sh('npm --version'), 'bun': sh('bun --version'),
+            'git': sh('git --version').split()[-1], 'python3': sh('python3 --version').split()[-1]},
+  'inputs': {'base_image': env['BASE_IMAGE'], 'apt_snapshot': env['APT_SNAPSHOT'], 'apt_packages': pk,
+             'node': {'version': env['NODE_VERSION'], 'sha256': env['NODE_SHA256'], 'file': f"node-v{env['NODE_VERSION']}-linux-arm64.tar.xz"},
+             'bun': {'version': env['BUN_VERSION'], 'sha256': env['BUN_SHA256'], 'file': 'bun-linux-aarch64.zip'},
+             'mkfs_image': env['TOOLS_IMAGE'], 'mkfs_apt_snapshot': env['TOOLS_APT_SNAPSHOT']},
+  'user': {'name': 'agent', 'uid': 1000, 'gid': 1000, 'home': '/home/agent', 'shell': '/bin/bash'},
+  'workdir': '/work',
+  # what a command in this template must have set for the layout to hold
+  'env': {'BUN_INSTALL_CACHE_DIR': env['BTRFS_BUN_CACHE']},
+  'rootfs': {'files': int(sh(f"find {root} -xdev -type f | wc -l")), 'dirs': int(sh(f"find {root} -xdev -type d | wc -l")),
+             'symlinks': int(sh(f"find {root} -xdev -type l | wc -l")),
+             'hardlinked_files': int(sh(f"find {root} -xdev -type f -links +1 | wc -l")),
+             'apparent_bytes': int(sh(f"du -sxb {root} | cut -f1"))},
+}
+if env.get('PARENT_NAME'):
+    meta['parent'] = {'name': env['PARENT_NAME'], 'input_hash': 'sha256:' + env['PARENT_HASH']}
+if os.path.exists('/out/verify.json'):
+    meta['workload'] = json.load(open('/out/verify.json'))
+    os.remove('/out/verify.json')
+json.dump(meta, open('/out/meta.partial.json', 'w'), indent=2)
+PY
+EOS
+}
+
+# Provisions the container that runs mkfs.btrfs (root, network on).
+recipe_tools() { cat <<'EOS'
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+src=/etc/apt/sources.list.d/debian.sources
+sed -i -e "s|http://deb.debian.org/debian-security|http://snapshot.debian.org/archive/debian-security/$TOOLS_APT_SNAPSHOT|" \
+       -e "s|http://deb.debian.org/debian\$|http://snapshot.debian.org/archive/debian/$TOOLS_APT_SNAPSHOT|" "$src"
+apt-get -q -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+apt-get -q -y -o Acquire::Retries=5 install --no-install-recommends btrfs-progs python3
+mkfs.btrfs --version
+EOS
+}
+
+# Runs as root with no network in the tools container, the staged root arriving as a tar stream on
+# stdin. No mount and no privileges: mkfs.btrfs writes the tree into the image itself.
+recipe_btrfs() { cat <<'EOS'
+set -euo pipefail
+umask 022
+mkdir -p /stage
+tar -C /stage --numeric-owner -xpf -
+cat >/dev/null          # whatever padding follows the archive, so the sender is not cut off
+root=/stage/rootfs
+# mkfs.btrfs --rootdir sizes the filesystem from its own estimate of the tree, which counts a
+# hard-linked file once per name and a node per inode, and silently grows the image past the size it
+# was given (13.9 GB for the workload's 2 GB). So: make it as small as it can be, then grow it,
+# offline, to exactly DISK_SIZE.
+: >/stage/disk.img
+mkfs.btrfs -q $MKFS_BTRFS_OPTS -U "$FS_UUID" -L "$FS_LABEL" --rootdir "$root" --subvol "$BTRFS_SUBVOL" --shrink /stage/disk.img
+want=$(numfmt --from=iec "$DISK_SIZE")
+[ "$(stat -c %s /stage/disk.img)" -le "$want" ] || { echo "the tree needs $(stat -c %s /stage/disk.img) bytes, more than DISK_SIZE=$DISK_SIZE" >&2; exit 1; }
+truncate -s "$want" /stage/disk.img
+btrfs filesystem resize --offline max /stage/disk.img >/stage/resize.log 2>&1 || { cat /stage/resize.log; exit 1; }
+btrfs check /stage/disk.img >/stage/check.log 2>&1 || { cat /stage/check.log; exit 1; }
+btrfs inspect-internal dump-super /stage/disk.img >/stage/super.txt
+btrfs inspect-internal dump-tree -t root /stage/disk.img >/stage/roots.txt
+# grep stops at the first match and the dump, cut off, must not fail the pipeline
+{ btrfs inspect-internal dump-tree -t 256 /stage/disk.img 2>/dev/null || true; } | grep -m1 -A3 'item 0 key (256 INODE_ITEM 0)' >/stage/subvol-inode.txt
+grep -q 'ROOT_REF 256' /stage/roots.txt && grep -q "name $BTRFS_SUBVOL\$" /stage/roots.txt \
+  || { echo "/$BTRFS_SUBVOL is not subvolume 256 in the image" >&2; exit 1; }
+grep -q 'uid 1000 gid 1000' /stage/subvol-inode.txt \
+  || { echo "/$BTRFS_SUBVOL is not owned by 1000:1000 in the image" >&2; cat /stage/subvol-inode.txt >&2; exit 1; }
+sha256sum /stage/disk.img | cut -d' ' -f1 >/stage/sha256
+
+python3 - <<'PY'
+import json, os, re, subprocess
+def sh(c): return subprocess.run(c, shell=True, capture_output=True, text=True).stdout.strip()
+env = os.environ
+root = '/stage/rootfs'
+meta = json.load(open('/out/meta.partial.json'))
+# the tree that reached this container is the one that was staged, hard links included
+got = {'files': int(sh(f"find {root} -xdev -type f | wc -l")), 'dirs': int(sh(f"find {root} -xdev -type d | wc -l")),
+       'symlinks': int(sh(f"find {root} -xdev -type l | wc -l")),
+       'hardlinked_files': int(sh(f"find {root} -xdev -type f -links +1 | wc -l"))}
+want = {k: meta['rootfs'][k] for k in got}
+assert got == want, f"the staged root changed on the way to mkfs: {got} != {want}"
+txt = open('/stage/super.txt').read()
+sup = dict(re.findall(r'^([\w.]+)\t+(\S+)', txt, re.M))
+def flagset(name):
+    m = re.search(r'^' + name + r'\t+\S+\n((?:\t+.*\n)+)', txt, re.M)
+    return re.findall(r'[A-Z][A-Z0-9_]+', m.group(1)) if m else []
+flags = flagset('incompat_flags')
+used = int(sup['bytes_used'])
+# a tree whose hard links were written as copies would not fit in its apparent size
+assert used < meta['rootfs']['apparent_bytes'] * 1.25 + (64 << 20), (used, meta['rootfs']['apparent_bytes'])
+st = os.stat('/stage/disk.img')
+assert int(sup['total_bytes']) == st.st_size == int(sup['dev_item.total_bytes']), (sup['total_bytes'], st.st_size)
+meta['disk'] = {'file': 'disk.img', 'format': 'raw', 'logical_bytes': st.st_size, 'allocated_bytes': st.st_blocks * 512,
+                'sha256': open('/stage/sha256').read().strip()}
+meta['fs'] = {'type': 'btrfs', 'label': sup['label'], 'uuid': sup['fsid'],
+              'features': flags, 'compat_ro_features': flagset('compat_ro_flags'), 'mixed_block_groups': 'MIXED_GROUPS' in flags,
+              'checksum': re.sub(r'.*\((.*)\)', r'\1', re.search(r'^csum_type\t+(.*)$', txt, re.M).group(1)),
+              'sector_size': int(sup['sectorsize']), 'node_size': int(sup['nodesize']),
+              'total_bytes': int(sup['total_bytes']), 'used_bytes': used, 'allocated_chunk_bytes': int(sup['dev_item.bytes_used']),
+              'subvolumes': [{'path': '/' + env['BTRFS_SUBVOL'], 'id': 256, 'owner': '1000:1000'}],
+              'layout': {'workspace': '/' + env['BTRFS_SUBVOL'], 'bun_cache': env['BTRFS_BUN_CACHE'],
+                         'state': '/.moonpool (root subvolume, 0700 root)'},
+              'mkfs': sh('mkfs.btrfs --version | head -1'),
+              'mkfs_options': f"{env['MKFS_BTRFS_OPTS']} --rootdir <rootfs> --subvol {env['BTRFS_SUBVOL']} --shrink disk.img; "
+                              f"truncate to {env['DISK_SIZE']}; btrfs filesystem resize --offline max",
+              'fsck': 'clean (btrfs check)'}
+order = ('schema', 'name', 'input_hash', 'built_at', 'os', 'tools', 'inputs', 'user', 'workdir', 'env', 'disk', 'fs', 'rootfs', 'parent', 'workload')
+meta = {k: meta[k] for k in order if k in meta}
+json.dump(meta, open('/out/meta.json', 'w'), indent=2); open('/out/meta.json', 'a').write('\n')
+os.remove('/out/meta.partial.json')
+print(json.dumps({k: meta[k] for k in ('name', 'input_hash', 'tools', 'disk', 'fs', 'rootfs')}, indent=1))
+PY
+EOS
+}
+
+# The workload's checks, with bun's cache where this filesystem's layout puts it.
+wl_verify() {
+  if [ "$MP_FS" = btrfs ]; then
+    recipe_workload_verify | sed -e "s|/home/agent/.bun/install/cache|$BTRFS_BUN_CACHE|g" -e "s|~/.bun/install/cache|$BTRFS_BUN_CACHE|g"
+  else
+    recipe_workload_verify
+  fi
+}
+
 # ---- input hashes ------------------------------------------------------------------------------
 HASH_BASE=$( { printf '%s\n' "$BASE_IMAGE" "$APT_SNAPSHOT" "$APT_PACKAGES" "$NODE_VERSION" "$NODE_SHA256" "$BUN_VERSION" \
                  "$BUN_SHA256" "$DISK_SIZE" "$MKFS_OPTS" "$SOURCE_DATE_EPOCH"; recipe_base; recipe_image; } | sha256)
 HASH_WL=$( { printf '%s\n' "$HASH_BASE" "$WL_REPO" "$WL_COMMIT" "$WL_ENV" "$WL_INSTALL" "$WL_INSTALL_CHECK" "$WL_TYPECHECK" \
                "$WL_TEST" "$WL_BUILD" "$WL_FAIL_TEST"; recipe_workload_install; recipe_workload_verify; patch_pass; patch_fail; } | sha256)
+if [ "$MP_FS" = btrfs ]; then
+  HASH_BASE=$( { printf '%s\n' "$BASE_IMAGE" "$APT_SNAPSHOT" "$APT_PACKAGES" "$NODE_VERSION" "$NODE_SHA256" "$BUN_VERSION" \
+                   "$BUN_SHA256" "$DISK_SIZE" btrfs "$MKFS_BTRFS_OPTS" "$BTRFS_SUBVOL" "$BTRFS_BUN_CACHE" "$TOOLS_IMAGE" \
+                   "$TOOLS_APT_SNAPSHOT"; recipe_base; recipe_stage_btrfs; recipe_tools; recipe_btrfs; } | sha256)
+  HASH_WL=$( { printf '%s\n' "$HASH_BASE" "$WL_REPO" "$WL_COMMIT" "$WL_ENV" "$WL_INSTALL" "$WL_INSTALL_CHECK" "$WL_TYPECHECK" \
+                 "$WL_TEST" "$WL_BUILD" "$WL_FAIL_TEST"; recipe_workload_install; wl_verify; patch_pass; patch_fail; } | sha256)
+fi
+# MP_HASH_ONLY=1: print the names and input hashes this run would build, and stop.
+if [ "${MP_HASH_ONLY:-0}" = 1 ]; then printf '%s sha256:%s\n' "$T_BASE" "$HASH_BASE" "$T_WL" "$HASH_WL"; exit 0; fi
 uuid_of() { printf '%s' "$1" | sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{12}).*/\1-\2-\3-\4-\5/'; }
 
 PIN_ENV=(-e BASE_IMAGE="$BASE_IMAGE" -e APT_SNAPSHOT="$APT_SNAPSHOT" -e APT_PACKAGES="$APT_PACKAGES"
          -e NODE_VERSION="$NODE_VERSION" -e NODE_SHA256="$NODE_SHA256" -e BUN_VERSION="$BUN_VERSION" -e BUN_SHA256="$BUN_SHA256"
          -e DISK_SIZE="$DISK_SIZE" -e MKFS_OPTS="$MKFS_OPTS" -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH"
-         -e MP_CPUS="$MP_CPUS" -e MP_MEMORY="$MP_MEMORY")
+         -e MP_CPUS="$MP_CPUS" -e MP_MEMORY="$MP_MEMORY"
+         -e MKFS_BTRFS_OPTS="$MKFS_BTRFS_OPTS" -e BTRFS_SUBVOL="$BTRFS_SUBVOL" -e BTRFS_BUN_CACHE="$BTRFS_BUN_CACHE"
+         -e TOOLS_IMAGE="$TOOLS_IMAGE" -e TOOLS_APT_SNAPSHOT="$TOOLS_APT_SNAPSHOT")
 WL_ENVS=(-e WL_REPO="$WL_REPO" -e WL_COMMIT="$WL_COMMIT" -e WL_ENV="$WL_ENV" -e WL_INSTALL="$WL_INSTALL"
          -e WL_INSTALL_CHECK="$WL_INSTALL_CHECK" -e WL_TYPECHECK="$WL_TYPECHECK" -e WL_TEST="$WL_TEST" -e WL_BUILD="$WL_BUILD"
          -e WL_FAIL_TEST="$WL_FAIL_TEST")
@@ -435,10 +645,22 @@ WL_ENVS=(-e WL_REPO="$WL_REPO" -e WL_COMMIT="$WL_COMMIT" -e WL_ENV="$WL_ENV" -e 
 make_image() {
   local dir="$OUT/$2"
   mkdir -p "$dir"
-  log "$2: making the ext4 image"
-  recipe_image | "$DOCKER" run -i --name "$RUN-image" "${LIMITS[@]}" --network none --user 0:0 -w / -v "$dir:/out" \
-    "${PIN_ENV[@]}" -e TPL_NAME="$2" -e INPUT_HASH="$3" -e FS_UUID="$(uuid_of "$3")" -e FS_LABEL="$2" \
-    -e PARENT_NAME="${4:-}" -e PARENT_HASH="${5:-}" "$1" bash -s
+  log "$2: making the $MP_FS image"
+  local ident=(-e TPL_NAME="$2" -e INPUT_HASH="$3" -e FS_UUID="$(uuid_of "$3")" -e FS_LABEL="$2"
+               -e PARENT_NAME="${4:-}" -e PARENT_HASH="${5:-}")
+  if [ "$MP_FS" = btrfs ]; then
+    recipe_stage_btrfs | "$DOCKER" run -i --name "$RUN-stage" "${LIMITS[@]}" --network none --user 0:0 -w / -v "$dir:/out" \
+      "${PIN_ENV[@]}" "${ident[@]}" "$1" bash -s
+    # The staged root goes to the tools container as a tar stream (owners and hard links kept), and
+    # the image is made there, in a container with the name the copy below expects.
+    "$DOCKER" cp "$RUN-stage:/stage/rootfs" - | "$DOCKER" run -i --name "$RUN-image" "${LIMITS[@]}" --network none --user 0:0 -w / \
+      -v "$dir:/out" "${PIN_ENV[@]}" "${ident[@]}" "$IMG_TOOLS" bash -c "$(recipe_btrfs)" \
+      || { echo "$2: mkfs container failed: $("$DOCKER" inspect --format 'exit {{.State.ExitCode}}, OOM-killed {{.State.OOMKilled}}' "$RUN-image" 2>&1)" >&2; exit 1; }
+    "$DOCKER" rm -f "$RUN-stage" >/dev/null
+  else
+    recipe_image | "$DOCKER" run -i --name "$RUN-image" "${LIMITS[@]}" --network none --user 0:0 -w / -v "$dir:/out" \
+      "${PIN_ENV[@]}" "${ident[@]}" "$1" bash -s
+  fi
   # The image leaves the container as a stream and the host's dd makes it sparse again. Written
   # through a macOS bind mount, the holes of an 8 GiB image come out as 6 GB of real zeros. The
   # second pass, from a file in whole 1 MiB blocks, is what APFS stores most compactly: the piped
@@ -459,30 +681,37 @@ recipe_base | "$DOCKER" run -i --name "$RUN-base" "${LIMITS[@]}" --user 0:0 "${P
 "$DOCKER" commit "$RUN-base" "$IMG_BASE" >/dev/null
 "$DOCKER" rm -f "$RUN-base" >/dev/null
 
-if [ "$WHAT" != node22-workload ]; then make_image "$IMG_BASE" node22 "$HASH_BASE"; fi
+if [ "$MP_FS" = btrfs ]; then
+  log "btrfs tools: provisioning ($TOOLS_IMAGE)"
+  recipe_tools | "$DOCKER" run -i --name "$RUN-tools" "${LIMITS[@]}" --user 0:0 -e TOOLS_APT_SNAPSHOT="$TOOLS_APT_SNAPSHOT" "$TOOLS_IMAGE" bash -s
+  "$DOCKER" commit "$RUN-tools" "$IMG_TOOLS" >/dev/null
+  "$DOCKER" rm -f "$RUN-tools" >/dev/null
+fi
+
+if [ "$WHAT" != node22-workload ]; then make_image "$IMG_BASE" "$T_BASE" "$HASH_BASE"; fi
 
 if [ "$WHAT" != node22 ]; then
-  WDIR="$OUT/node22-workload"
+  WDIR="$OUT/$T_WL"
   mkdir -p "$WDIR/patches"
   patch_pass > "$WDIR/patches/pass.patch"
   patch_fail > "$WDIR/patches/fail.patch"
 
-  log "node22-workload: checkout and install ($WL_REPO @ $WL_COMMIT)"
+  log "$T_WL: checkout and install ($WL_REPO @ $WL_COMMIT)"
   recipe_workload_install | "$DOCKER" run -i --name "$RUN-wl" "${LIMITS[@]}" --user 1000:1000 -e HOME=/home/agent -w /work \
     "${WL_ENVS[@]}" "$IMG_BASE" bash -s
   "$DOCKER" commit "$RUN-wl" "$IMG_WL" >/dev/null
   "$DOCKER" rm -f "$RUN-wl" >/dev/null
 
   # A throwaway container: what the checks write (caches, build output) does not reach the template.
-  log "node22-workload: offline verification (--network none)"
+  log "$T_WL: offline verification (--network none)"
   "$DOCKER" create -i --name "$RUN-verify" "${LIMITS[@]}" --network none --user 1000:1000 -e HOME=/home/agent -w /work/repo \
     "${PIN_ENV[@]}" "${WL_ENVS[@]}" "$IMG_WL" python3 - >/dev/null
   "$DOCKER" cp "$WDIR/patches" "$RUN-verify:/patches"
-  recipe_workload_verify | "$DOCKER" start -ai "$RUN-verify"
+  wl_verify | "$DOCKER" start -ai "$RUN-verify"
   "$DOCKER" cp "$RUN-verify:/tmp/verify.json" "$WDIR/verify.json"
   "$DOCKER" rm -f "$RUN-verify" >/dev/null
 
-  make_image "$IMG_WL" node22-workload "$HASH_WL" node22 "$HASH_BASE"
+  make_image "$IMG_WL" "$T_WL" "$HASH_WL" "$T_BASE" "$HASH_BASE"
 fi
 
 log "done: $OUT"
