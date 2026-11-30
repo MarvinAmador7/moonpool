@@ -223,13 +223,44 @@ public actor VM {
   }
 
   private func discardMachine() async {
-    if let machine { try? await machine.stop() }
+    if let machine {
+      // Force stop, but never wait forever. A guest that resets in a loop can leave the hypervisor's
+      // stop() pending indefinitely; waiting on it here would hold this actor's exclusive lock open and
+      // wedge every later boot, park and destroy on the VM. If it does not finish in time it is
+      // abandoned (left running detached) so the lock is always released.
+      let stopped = await bounded(options.stopTimeout) { try? await machine.stop() }
+      if !stopped {
+        context.hub.emit(VMEvent(
+          event: "vm.warning", vm: id.rawValue, state: state, parked: nil,
+          reason: "the hypervisor did not stop \(id) within \(ms(options.stopTimeout)) ms; abandoning it"))
+      }
+    }
     machine = nil
     agent = nil
     // The guest's ends are gone with the machine; a restored guest opens new connections.
     egress.closeConnections()
     machineEpoch += 1
     stoppedDuringTransition = nil
+  }
+
+  /// Runs `op`, but gives up waiting for it after `limit`. An operation that never returns is left to
+  /// run detached rather than awaited, so it can never hold this actor's lock open. Returns whether
+  /// `op` finished within `limit`.
+  @discardableResult
+  private func bounded(_ limit: Duration, _ op: @escaping @Sendable () async -> Void) async -> Bool {
+    await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+      let resumed = Locked(false)
+      @Sendable func finish(_ ok: Bool) {
+        let first = resumed.withLock { done -> Bool in
+          if done { return false }
+          done = true
+          return true
+        }
+        if first { cont.resume(returning: ok) }
+      }
+      Task { await op(); finish(true) }
+      Task { try? await Task.sleep(for: limit); finish(false) }
+    }
   }
 
   private func ms(_ duration: Duration) -> Int { Int(duration / .milliseconds(1)) }

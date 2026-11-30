@@ -9,6 +9,8 @@ public final class FakeHypervisor: Sendable {
     public var failStart = false
     public var failSave = false
     public var failRestore = false
+    /// stop() never returns, like a hypervisor whose guest resets in a loop.
+    public var hangStop = false
   }
 
   public let behavior = Locked(Behavior())
@@ -72,7 +74,13 @@ final class FakeMachine: MachineBackend {
     if hypervisor.behavior.withLock({ $0.failRestore }) { throw WireError(.internal, "fake: state rejected") }
     guard FileManager.default.fileExists(atPath: url.path) else { throw WireError(.internal, "fake: no state file") }
   }
-  func stop() async throws { note("stop") }
+  func stop() async throws {
+    note("stop")
+    if hypervisor.behavior.withLock({ $0.hangStop }) {
+      // Model a stop() that never completes; a correct caller must stop waiting on its own.
+      try? await Task.sleep(for: .seconds(3600))
+    }
+  }
   func connect(port: UInt32) async throws -> Int32 { throw WireError(.unavailable, "fake: no vsock") }
   func setBalloonTarget(_ bytes: UInt64) async { note("balloon") }
   func hostPid() async -> pid_t? { nil }

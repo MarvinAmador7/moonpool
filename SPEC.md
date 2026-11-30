@@ -449,6 +449,7 @@ The agent refuses every other request until this completes. The helper sends `{g
 | Parent fails to resume | Parent restored from `S` with its own disk (it is the same state) |
 | Helper dies mid-fork | On restart: VMs without a completed handshake in the ledger are destroyed; `S` deleted |
 | Disk full during clone or copy-on-write | Guest sees I/O errors; helper watches free space and pauses VMs below a reserve |
+| Hypervisor `stop()` never returns (a guest that resets in a loop) | Each VM serializes its lifecycle calls behind one lock; the stop in a teardown is bounded by `stopTimeout` (5 s) and abandoned if it does not return, so the lock is always released and a wedged boot no longer hangs every later park and destroy on the VM [T] |
 
 ## 5. Security model
 

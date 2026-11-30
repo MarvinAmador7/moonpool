@@ -292,4 +292,23 @@ import Testing
     #expect(out == Data("typed".utf8))
     #expect(try await process.wait().bytes.stdout == 5)
   }
+
+  @Test func `a hypervisor stop that never returns is abandoned, not awaited forever`() async throws {
+    var options = MoonpoolOptions()
+    options.stopTimeout = .milliseconds(200)
+    let sandbox = try await Sandbox(options: options)
+    let vm = try await sandbox.makeVM("wedge")
+    try await vm.boot()
+    // The guest now resets in a loop: the hypervisor's stop() will never return.
+    sandbox.hypervisor.behavior.withLock { $0.hangStop = true }
+    // destroy() tears the machine down while holding the VM's exclusive lock. Before stopTimeout that
+    // await never finished, so this and every later park/destroy on the VM hung. It must return now.
+    let clock = ContinuousClock()
+    let start = clock.now
+    try await vm.destroy()
+    #expect(start.duration(to: clock.now) < .seconds(5))
+    #expect(sandbox.pool.runningCount == 0)
+    // The VM is gone; a later call fails cleanly instead of wedging behind the lock.
+    await expectError(.notFound) { try await vm.boot() }
+  }
 }

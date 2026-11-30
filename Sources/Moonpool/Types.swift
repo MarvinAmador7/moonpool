@@ -149,6 +149,10 @@ public struct MoonpoolOptions: Sendable {
   public var bootTimeout: Duration = .seconds(30)
   /// How long the agent has to answer the post-restore handshake (SPEC §4.5).
   public var handshakeTimeout: Duration = .seconds(5)
+  /// How long to wait for the hypervisor to stop a machine before abandoning the call. A guest that
+  /// resets in a loop can leave `VZVirtualMachine.stop()` pending forever; without this the teardown
+  /// would hold a VM's lifecycle lock open and wedge every later boot, park and destroy on it.
+  public var stopTimeout: Duration = .seconds(5)
   /// How long any other agent call may take before it fails with `timeout`.
   public var callTimeout: Duration = .seconds(30)
   /// Balloon down to the floor before saving (SPEC §4.2, step 2). Off until it is measured on this OS.
