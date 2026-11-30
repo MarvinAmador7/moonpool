@@ -1,10 +1,9 @@
 """Spike 5 (SPEC §11.1): the capability broker with a pinned identity, against the real APIs.
 
-UNTESTED. It was written without API keys and without a template that holds the CLIs, so no line of it has
-run against api.anthropic.com or api.openai.com. The broker itself is tested against a local stand-in
-(Tests/e2e/egress.sh); what this script adds, and what is therefore unproven, is that the two CLIs complete
-a turn through it. Expect to adjust the CLI flags and the rule paths on the first run: the refusals the
-broker prints (and `egress.denied` in `mp events`) name the path a CLI wanted.
+The Claude Code half has run against api.anthropic.com (2026-11-30, claude-code 2.1.332) and passed as
+written, with and without --allow-files. The Codex half has never run: no line of it has met
+api.openai.com, so expect to adjust its flags and rule paths on the first run. The refusals the broker
+prints (and `egress.denied` in `mp events`) name the path a CLI wanted.
 
 Keep: both CLIs complete a turn, and the planted-key upload fails.
 Kill: a CLI cannot work without direct TLS to its API.
@@ -17,17 +16,12 @@ Usage:
 The keys are read from this process's environment by `mp secret set --from-env`, stored 0600 under
 <home>/secrets, and never passed on a command line or into the guest. The guest gets a dummy key.
 
-The template. A guest has no network, so the CLIs must already be on the disk. Build it from node22 with
-Docker, the way scripts/build-template.sh builds node22-workload (see scripts/README.md, "To add one"):
-add a recipe that runs, as root on top of the node22 image and with the network on,
+The template. A guest has no network, so the CLIs must already be on the disk:
 
-    npm install -g @anthropic-ai/claude-code@<pinned> @openai/codex@<pinned>
+    scripts/build-template.sh <out> node22-agents
+    mp template create node22-agents --disk <out>/node22-agents/disk.img
 
-then call make_image for it, and register the result: `mp template create node22-agents --disk <out>/disk.img`.
-Pin both versions and record them in meta.json like the other pins. Both must run offline afterwards:
-check `claude --version` and `codex --version` in a container started with --network none before making
-the image. (Not done here: it needs Docker and a network, and this script's author had neither a key to
-test the result with.)
+It is node22 plus both CLIs at pinned versions, checked to start with no network.
 
 With --allow-files the anthropic rule also allows the Files API, to show the second half of the planted-key
 case: the upload then succeeds, but into the HOST's account, because the broker replaced the planted key.

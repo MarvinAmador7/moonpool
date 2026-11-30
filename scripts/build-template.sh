@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds Moonpool guest disk templates: raw sparse btrfs (or ext4) images plus a meta.json.
 #
-#   scripts/build-template.sh <out-dir> [node22|node22-workload|all]     (default: all)
+#   scripts/build-template.sh <out-dir> [node22|node22-workload|node22-agents|all]     (default: all;
+#   all is the first two)
 #
 # Writes <out-dir>/node22/{disk.img,meta.json} and
 #        <out-dir>/node22-workload/{disk.img,meta.json,patches/*.patch}.
@@ -26,6 +27,13 @@ NODE_SHA256='2babb9eb5264860d540849f4b064a6fbdebcdc323657d9d382ce23d313fd5e09' #
 BUN_VERSION='1.4.5'
 BUN_SHA256='18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84'  # bun-linux-aarch64.zip
 DISK_SIZE='8G'
+# node22-agents: node22 plus the two agent CLIs, for bench/spike5.py. npm checks each tarball against
+# the registry's integrity value; the two below are compared with what the registry answers first.
+# The per-platform packages they pull in are fixed by version only.
+CLAUDE_CODE_VERSION='2.1.332'
+CLAUDE_CODE_INTEGRITY='sha512-tvSh6bLvEbd97APD31AnojOrRC3AmcRj5R8sF8QIQitu3x2ucOb1kKmTkGDw41kjva+CGJfpkt+wYouk6yv56Q=='
+CODEX_VERSION='0.172.0'
+CODEX_INTEGRITY='sha512-yHf/6wbw4Zvha2M2ylDhDrU9FgfKLYgV6xSzSjlz3gxQNsiVLkXo+fPGwBqvP0A5geLtZs9wAbq+1v7+ZVWJ0g=='
 # assume_storage_prezeroed: the image is a new sparse file, so mke2fs marks the inode tables and the
 # journal as zeroed instead of leaving them to the kernel's lazy-init thread, which would otherwise
 # write the inode tables (512 MB here) into every clone after its first mount.
@@ -84,10 +92,11 @@ case "$MP_FS" in
 esac
 T_BASE="node22$SUFFIX"
 T_WL="node22-workload$SUFFIX"
+T_AG="node22-agents$SUFFIX"
 
 usage() { sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ $# -ge 1 ] || usage
-case "${2:-all}" in node22|node22-workload|all) WHAT=${2:-all} ;; *) usage ;; esac
+case "${2:-all}" in node22|node22-workload|node22-agents|all) WHAT=${2:-all} ;; *) usage ;; esac
 mkdir -p "$1"
 OUT=$(cd "$1" && pwd)
 
@@ -95,6 +104,7 @@ RUN="mp-tpl-$$"
 IMG_BASE="moonpool-template-build:node22-$RUN"
 IMG_WL="moonpool-template-build:node22-workload-$RUN"
 IMG_TOOLS="moonpool-template-build:tools-$RUN"
+IMG_AG="moonpool-template-build:node22-agents-$RUN"
 LIMITS=(--memory "$MP_MEMORY" --cpus "$MP_CPUS")
 
 log() { printf '\n== %s\n' "$*" >&2; }
@@ -102,8 +112,8 @@ sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -
 
 cleanup() {
   code=$?
-  for c in base wl verify image tools stage; do "$DOCKER" rm -f "$RUN-$c" >/dev/null 2>&1 || true; done
-  if [ "$MP_KEEP_IMAGES" != 1 ]; then "$DOCKER" rmi -f "$IMG_BASE" "$IMG_WL" "$IMG_TOOLS" >/dev/null 2>&1 || true; fi
+  for c in base wl verify image tools stage ag agverify agmeta; do "$DOCKER" rm -f "$RUN-$c" >/dev/null 2>&1 || true; done
+  if [ "$MP_KEEP_IMAGES" != 1 ]; then "$DOCKER" rmi -f "$IMG_BASE" "$IMG_WL" "$IMG_TOOLS" "$IMG_AG" >/dev/null 2>&1 || true; fi
   exit $code
 }
 trap cleanup EXIT
@@ -607,6 +617,31 @@ PY
 EOS
 }
 
+# Runs as root with the network on: the two agent CLIs, global, at the pinned versions.
+recipe_agents_install() { cat <<'EOS'
+set -euo pipefail
+umask 022
+for p in "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION $CLAUDE_CODE_INTEGRITY" "@openai/codex@$CODEX_VERSION $CODEX_INTEGRITY"; do
+  set -- $p
+  got=$(npm view "$1" dist.integrity)
+  [ "$got" = "$2" ] || { echo "$1: the registry's integrity is $got, not the pinned $2" >&2; exit 1; }
+done
+npm install -g --no-audit --no-fund --loglevel=error \
+  "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" "@openai/codex@$CODEX_VERSION"
+rm -rf /root/.npm /root/.cache /tmp/*
+EOS
+}
+
+# Runs as agent with --network none: both CLIs start without a network.
+recipe_agents_verify() { cat <<'EOS'
+set -euo pipefail
+c=$(claude --version); x=$(codex --version)
+case "$c" in "$CLAUDE_CODE_VERSION"*) ;; *) echo "claude --version says: $c" >&2; exit 1 ;; esac
+case "$x" in *"$CODEX_VERSION"*) ;; *) echo "codex --version says: $x" >&2; exit 1 ;; esac
+printf '%s\n%s\n' "$c" "$x"
+EOS
+}
+
 # The workload's checks, with bun's cache where this filesystem's layout puts it.
 wl_verify() {
   if [ "$MP_FS" = btrfs ]; then
@@ -628,8 +663,10 @@ if [ "$MP_FS" = btrfs ]; then
   HASH_WL=$( { printf '%s\n' "$HASH_BASE" "$WL_REPO" "$WL_COMMIT" "$WL_ENV" "$WL_INSTALL" "$WL_INSTALL_CHECK" "$WL_TYPECHECK" \
                  "$WL_TEST" "$WL_BUILD" "$WL_FAIL_TEST"; recipe_workload_install; wl_verify; patch_pass; patch_fail; } | sha256)
 fi
+HASH_AG=$( { printf '%s\n' "$HASH_BASE" "$CLAUDE_CODE_VERSION" "$CLAUDE_CODE_INTEGRITY" "$CODEX_VERSION" "$CODEX_INTEGRITY"
+               recipe_agents_install; recipe_agents_verify; } | sha256)
 # MP_HASH_ONLY=1: print the names and input hashes this run would build, and stop.
-if [ "${MP_HASH_ONLY:-0}" = 1 ]; then printf '%s sha256:%s\n' "$T_BASE" "$HASH_BASE" "$T_WL" "$HASH_WL"; exit 0; fi
+if [ "${MP_HASH_ONLY:-0}" = 1 ]; then printf '%s sha256:%s\n' "$T_BASE" "$HASH_BASE" "$T_WL" "$HASH_WL" "$T_AG" "$HASH_AG"; exit 0; fi
 uuid_of() { printf '%s' "$1" | sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{12}).*/\1-\2-\3-\4-\5/'; }
 
 PIN_ENV=(-e BASE_IMAGE="$BASE_IMAGE" -e APT_SNAPSHOT="$APT_SNAPSHOT" -e APT_PACKAGES="$APT_PACKAGES"
@@ -689,9 +726,9 @@ if [ "$MP_FS" = btrfs ]; then
   "$DOCKER" rm -f "$RUN-tools" >/dev/null
 fi
 
-if [ "$WHAT" != node22-workload ]; then make_image "$IMG_BASE" "$T_BASE" "$HASH_BASE"; fi
+if [ "$WHAT" = node22 ] || [ "$WHAT" = all ]; then make_image "$IMG_BASE" "$T_BASE" "$HASH_BASE"; fi
 
-if [ "$WHAT" != node22 ]; then
+if [ "$WHAT" = node22-workload ] || [ "$WHAT" = all ]; then
   WDIR="$OUT/$T_WL"
   mkdir -p "$WDIR/patches"
   patch_pass > "$WDIR/patches/pass.patch"
@@ -713,6 +750,31 @@ if [ "$WHAT" != node22 ]; then
   "$DOCKER" rm -f "$RUN-verify" >/dev/null
 
   make_image "$IMG_WL" "$T_WL" "$HASH_WL" "$T_BASE" "$HASH_BASE"
+fi
+
+if [ "$WHAT" = node22-agents ]; then
+  AG_ENVS=(-e CLAUDE_CODE_VERSION="$CLAUDE_CODE_VERSION" -e CLAUDE_CODE_INTEGRITY="$CLAUDE_CODE_INTEGRITY"
+           -e CODEX_VERSION="$CODEX_VERSION" -e CODEX_INTEGRITY="$CODEX_INTEGRITY")
+  log "$T_AG: installing claude-code $CLAUDE_CODE_VERSION and codex $CODEX_VERSION"
+  recipe_agents_install | "$DOCKER" run -i --name "$RUN-ag" "${LIMITS[@]}" --user 0:0 "${AG_ENVS[@]}" "$IMG_BASE" bash -s
+  "$DOCKER" commit "$RUN-ag" "$IMG_AG" >/dev/null
+  "$DOCKER" rm -f "$RUN-ag" >/dev/null
+
+  log "$T_AG: offline verification (--network none)"
+  recipe_agents_verify | "$DOCKER" run -i --rm --name "$RUN-agverify" "${LIMITS[@]}" --network none --user 1000:1000 \
+    -e HOME=/home/agent -w /home/agent "${AG_ENVS[@]}" "$IMG_AG" bash -s
+
+  make_image "$IMG_AG" "$T_AG" "$HASH_AG" "$T_BASE" "$HASH_BASE"
+  # The pins go into meta.json here, not in the image recipe, whose text is part of node22's hash.
+  "$DOCKER" run -i --rm --name "$RUN-agmeta" --network none --user 0:0 -v "$OUT/$T_AG:/out" "${AG_ENVS[@]}" "$IMG_AG" python3 - <<'PY'
+import json, os
+E = os.environ
+m = json.load(open('/out/meta.json'))
+m['agents'] = {'@anthropic-ai/claude-code': {'version': E['CLAUDE_CODE_VERSION'], 'integrity': E['CLAUDE_CODE_INTEGRITY']},
+               '@openai/codex': {'version': E['CODEX_VERSION'], 'integrity': E['CODEX_INTEGRITY']}}
+json.dump(m, open('/out/meta.json', 'w'), indent=1)
+open('/out/meta.json', 'a').write('\n')
+PY
 fi
 
 log "done: $OUT"

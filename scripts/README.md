@@ -10,6 +10,7 @@ below), which workspaces need; `MP_FS=ext4` builds ext4 images instead.
 scripts/build-template.sh <out-dir>                    # both templates
 scripts/build-template.sh <out-dir> node22             # only the base
 scripts/build-template.sh <out-dir> node22-workload    # only the workload (still provisions the base)
+scripts/build-template.sh <out-dir> node22-agents      # node22 plus Claude Code and Codex, for bench/spike5.py
 MP_FS=ext4 scripts/build-template.sh <out-dir>         # node22-ext4 and node22-workload-ext4
 ```
 
@@ -30,6 +31,10 @@ space inside Docker.
 ca-certificates, and xz-utils, unzip, patch, procps and less. A user `agent` (uid 1000, home
 `/home/agent`) and an empty `/work` that `agent` owns. There is no init system, no sshd, no sudo and no
 compiler: PID 1 is Moonpool's agent, which lives in the initramfs. Node's headers and docs are left out.
+
+**`node22-agents`**: `node22` plus Claude Code and Codex, installed globally with npm at the versions pinned
+in the script (also recorded in `meta.json` under `agents`). Both are checked to start with no network. It
+is not part of `all`; `bench/spike5.py` uses it.
 
 **`node22-workload`**: `node22` plus `/work/repo`, a checkout of
 [react-admin](https://github.com/marmelab/react-admin) (MIT) at a pinned commit, installed with
