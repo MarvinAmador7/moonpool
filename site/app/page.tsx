@@ -19,7 +19,7 @@ function HeroIntro() {
         Isolated Linux VMs <span>for macOS.</span>
       </p>
       <p className={styles.lead}>
-        Run coding agents on Apple Silicon. Keep API keys on the Mac.
+        Control what agents can reach. Roll back workspace changes.
       </p>
       <a
         className={`${styles.github} ${styles.label}`}
