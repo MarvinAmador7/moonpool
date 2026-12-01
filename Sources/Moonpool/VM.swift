@@ -122,8 +122,9 @@ public actor VM {
       return InflightToken { counter.withLock { $0 = max(0, $0 - 1) } }
     }
     // A policy in the ledger was valid when it was set. If it no longer compiles (a caFile is gone),
-    // the VM starts with no capability rather than with part of one.
-    if let policy = record.egress { _ = try? egress.setPolicy(policy) }
+    // the VM starts with no capability rather than with part of one. Installing it keeps the counters and
+    // budget `VMEgress` restored from disk, so a restart does not reset the budget the way `setEgress` does.
+    if let policy = record.egress { _ = try? egress.installPolicy(policy) }
   }
 
   // MARK: Plumbing

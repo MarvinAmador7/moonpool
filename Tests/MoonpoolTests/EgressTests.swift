@@ -754,6 +754,35 @@ private let host = "Host: 127.0.0.1:3128\r\n"
     await fixture.stop()
   }
 
+  @Test func `counters and budget survive a helper restart`() async throws {
+    let fixture = try await EgressFixture(budget: EgressBudget(requests: 100))
+    for _ in 0..<3 { #expect(try fixture.exchange("GET /api/v1/models HTTP/1.1\r\n\(host)\r\n")?.status == 200) }
+    // A path outside the rule is refused and counts against the capability.
+    #expect(try fixture.exchange("GET /api/v2/models HTTP/1.1\r\n\(host)\r\n")?.header("x-moonpool-denied") == "path")
+    // A request that matches no capability counts as deniedOther.
+    #expect(try fixture.exchange("GET /nope/x HTTP/1.1\r\n\(host)\r\n")?.header("x-moonpool-denied") == "unknown_capability")
+
+    let before = fixture.vm.egressStatus
+    #expect(before.capabilities[0].requests == 3 && before.capabilities[0].denied == 1 && before.deniedOther == 1)
+    #expect(before.used.requests == 3 && before.capabilities[0].bytesOut > 0 && before.capabilities[0].bytesIn > 0)
+
+    // Park flushes the counters to disk; a fresh Moonpool on the same home is a restarted helper.
+    #expect(try await fixture.vm.park().kind == .memory)
+    let again = try Moonpool(home: fixture.sandbox.home, options: .init(), machineFactory: fixture.sandbox.hypervisor.factory, transport: nil)
+    let after = try again.vm(fixture.vm.id).egressStatus
+    #expect(after.capabilities.map(\.name) == ["api"])
+    #expect(after.capabilities[0].requests == 3 && after.capabilities[0].denied == 1 && after.deniedOther == 1)
+    #expect(after.capabilities[0].bytesOut == before.capabilities[0].bytesOut && after.capabilities[0].bytesIn == before.capabilities[0].bytesIn)
+    #expect(after.used.requests == 3 && after.used.bytesOut == before.used.bytesOut && after.used.bytesIn == before.used.bytesIn)
+
+    // setEgress still restarts the budget's use, and that reset is itself durable across a restart.
+    try await again.vm(fixture.vm.id).setEgress(EgressPolicy(rules: [EgressFixture.rule(fixture.upstream)], budget: EgressBudget(requests: 100)))
+    #expect(try again.vm(fixture.vm.id).egressStatus.used.requests == 0)
+    let third = try Moonpool(home: fixture.sandbox.home, options: .init(), machineFactory: fixture.sandbox.hypervisor.factory, transport: nil)
+    #expect(try third.vm(fixture.vm.id).egressStatus.used.requests == 0)
+    await fixture.stop()
+  }
+
   @Test func `a park waits for a request in flight, and a woken guest connects again`() async throws {
     let fixture = try await EgressFixture()
     let guest = try fixture.dial()

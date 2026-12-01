@@ -28,6 +28,11 @@ public struct EgressOptions: Sendable {
   /// (or its inflation) past it cannot be scanned safely and is withheld with `secret_echo`. It bounds a
   /// decompression bomb.
   public var maxDecodedScanBytes = 8 << 20
+  /// The counters and the budget's use are persisted per VM so they survive a helper restart. A write is
+  /// opportunistic: at most one every this often from the request path, plus a forced write when the VM's
+  /// policy is set and when its connections are torn down (stop, park, destroy). Lowering it trades a little
+  /// more disk writing for fewer counts lost to a crash between flushes.
+  public var statsFlushInterval: Duration = .seconds(2)
 
   public init() {}
 }
@@ -52,12 +57,15 @@ final class EgressEventHub: Sendable {
 
 /// What every VM's broker shares: the secrets, the audit log and the event stream.
 final class EgressHost: Sendable {
+  /// The Moonpool home. A VM's counters and budget are persisted under `vms/<id>/`.
+  let home: URL
   let secrets: SecretStore
   let audit: EgressAudit
   let hub = EgressEventHub()
   let options: EgressOptions
 
   init(home: URL, options: EgressOptions) {
+    self.home = home
     secrets = SecretStore(home: home)
     audit = EgressAudit(home: home, cap: options.auditLogCap)
     self.options = options
@@ -81,11 +89,25 @@ final class VMEgress: Sendable {
     var eventTokens = 20.0
     var eventClock = DispatchTime.now().uptimeNanoseconds
     var suppressed: UInt64 = 0
+    /// Counters or budget changed since the last write to disk.
+    var dirty = false
+    var lastFlush: UInt64 = 0
+  }
+
+  /// The counters and budget persisted per VM, so `vm.stats.egress` and the budget's use survive a restart.
+  private struct Persisted: Codable {
+    var counters: [String: EgressCounters] = [:]
+    var deniedOther: UInt64 = 0
+    var used = EgressBudget(requests: 0, bytesOut: 0, bytesIn: 0)
   }
 
   let vm: String
   let host: EgressHost
   private let state = Locked(State())
+  /// Serializes writes of the persisted counters, so two flushes never race on the temporary file.
+  private let flushLock = Locked(())
+  /// `<home>/vms/<id>/egress.counters`, removed with the VM.
+  private var statsURL: URL { host.home.appendingPathComponent("vms/\(vm)/egress.counters") }
   /// Counts a request against the VM while it is in flight, so a park cannot cut it (SPEC §4.1).
   private let takeToken: @Sendable () -> InflightToken
 
@@ -93,19 +115,35 @@ final class VMEgress: Sendable {
     self.vm = vm
     self.host = host
     self.takeToken = takeToken
+    load()
   }
 
   // MARK: Policy
 
-  /// Replaces the policy. It applies to requests that start from now on; one in flight finishes under the
-  /// rule it started with. The budget's use starts again from zero.
+  /// Replaces the policy, live. It applies to requests that start from now on; one in flight finishes under
+  /// the rule it started with. The budget's use starts again from zero (SPEC §5), and that reset is made
+  /// durable at once so a restart does not bring back the old use.
   @discardableResult
   func setPolicy(_ policy: EgressPolicy) throws -> [String] {
     let compiled = try EgressCompiler.compile(policy)
-    state.withLock { state in
+    let snapshot = state.withLock { state -> Persisted in
       state.compiled = compiled
       state.used = EgressBudget(requests: 0, bytesOut: 0, bytesIn: 0)
+      state.dirty = false
+      state.lastFlush = DispatchTime.now().uptimeNanoseconds
+      return Persisted(counters: state.counters, deniedOther: state.deniedOther, used: state.used)
     }
+    write(snapshot)
+    return compiled.warnings
+  }
+
+  /// Installs a policy from the ledger at startup without touching the counters or the budget's use, which
+  /// `load()` has already restored from disk. Used in place of `setPolicy` when a VM is reconstructed, so a
+  /// restart keeps the use a `setPolicy` would otherwise reset.
+  @discardableResult
+  func installPolicy(_ policy: EgressPolicy) throws -> [String] {
+    let compiled = try EgressCompiler.compile(policy)
+    state.withLock { $0.compiled = compiled }
     return compiled.warnings
   }
 
@@ -137,6 +175,7 @@ final class VMEgress: Sendable {
     state.withLock { state in
       state.counters[capability, default: EgressCounters(name: capability)].requests += 1
       state.used.requests = (state.used.requests ?? 0) + 1
+      state.dirty = true
     }
   }
 
@@ -147,6 +186,7 @@ final class VMEgress: Sendable {
       state.counters[capability, default: EgressCounters(name: capability)].bytesIn += received
       state.used.bytesOut = (state.used.bytesOut ?? 0) + out
       state.used.bytesIn = (state.used.bytesIn ?? 0) + received
+      state.dirty = true
       guard let budget = state.compiled.policy.budget else { return true }
       if let limit = budget.bytesOut, state.used.bytesOut! > limit { return false }
       if let limit = budget.bytesIn, state.used.bytesIn! > limit { return false }
@@ -158,6 +198,7 @@ final class VMEgress: Sendable {
   func denied(capability: String?, known: Bool, reason: String, method: String?, path: String?, message: String) {
     let event = state.withLock { state -> EgressEvent? in
       state.denials += 1
+      state.dirty = true
       if known, let capability { state.counters[capability, default: EgressCounters(name: capability)].denied += 1 } else { state.deniedOther += 1 }
       let now = DispatchTime.now().uptimeNanoseconds
       state.eventTokens = min(20, state.eventTokens + Double(now - state.eventClock) / 1e9 * 5)
@@ -201,13 +242,62 @@ final class VMEgress: Sendable {
     thread.start()
   }
 
-  /// Drops every guest connection, when the machine stops or is parked.
+  /// Drops every guest connection, when the machine stops or is parked. The counters and budget are flushed
+  /// to disk here too, so a clean stop, park or destroy leaves them durable.
   func closeConnections() {
     let open = state.withLock { Array($0.connections.values) }
     for socket in open { socket.close() }
+    flush(force: true)
   }
 
   func beginRequest() -> InflightToken { takeToken() }
+
+  // MARK: Persistence
+
+  /// Loads the counters and budget persisted for this VM, if any. Called once at construction, before any
+  /// policy is installed, so a restart brings back what `vm.stats.egress` and the budget had.
+  private func load() {
+    guard let data = try? Data(contentsOf: statsURL), let saved = try? WireJSON.decode(Persisted.self, from: data) else { return }
+    state.withLock { state in
+      state.counters = saved.counters
+      state.deniedOther = saved.deniedOther
+      state.used = saved.used
+    }
+  }
+
+  /// Writes the counters and budget if they changed. `force` writes now; otherwise at most once per
+  /// `statsFlushInterval`. Called opportunistically from the request path and forced on policy set and on
+  /// teardown. The write is atomic (temporary file then rename), so a crash never leaves a half-written file.
+  func flush(force: Bool) {
+    let interval = UInt64(max(0, host.options.statsFlushInterval / .nanoseconds(1)))
+    let snapshot = state.withLock { state -> Persisted? in
+      guard state.dirty else { return nil }
+      let now = DispatchTime.now().uptimeNanoseconds
+      if !force, now &- state.lastFlush < interval { return nil }
+      state.lastFlush = now
+      state.dirty = false
+      return Persisted(counters: state.counters, deniedOther: state.deniedOther, used: state.used)
+    }
+    if let snapshot { write(snapshot) }
+  }
+
+  private func write(_ snapshot: Persisted) {
+    guard let data = try? WireJSON.encode(snapshot) else { return }
+    flushLock.withLock { _ in
+      let directory = statsURL.deletingLastPathComponent()
+      // The VM's directory is gone once it is destroyed; a write that races that loss is simply dropped.
+      guard FileManager.default.fileExists(atPath: directory.path) else { return }
+      let temporary = directory.appendingPathComponent(".egress.counters.tmp")
+      unlink(temporary.path)
+      let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+      guard fd >= 0 else { return }
+      defer { close(fd) }
+      guard (try? HostFile.writeAll(fd: fd, data)) != nil, rename(temporary.path, statsURL.path) == 0 else {
+        unlink(temporary.path)
+        return
+      }
+    }
+  }
 }
 
 /// One guest connection: requests in sequence, each answered before the next is read.
@@ -239,6 +329,8 @@ final class EgressConnection {
       token = egress.beginRequest()
       let keep = serve()
       token?.end()
+      // Persist the counters and budget opportunistically, throttled, so a clean restart keeps them.
+      egress.flush(force: false)
       if !keep { return }
     }
   }
