@@ -68,6 +68,8 @@ struct VerifyPlan: Sendable {
   var outputCap: Int
   var runAll: Bool
   var kernel: String?
+  /// Workspace-relative path prefixes the patch may not touch (SPEC §3.4).
+  var protectedPaths: [String]
   /// Bytes of each stream's end returned inline, sized so that the whole result fits one frame even
   /// when every byte needs a six-byte JSON escape.
   var tailBytes: Int
@@ -104,6 +106,14 @@ struct VerifyPlan: Sendable {
     guard (1...(1 << 30)).contains(outputCap) else { throw MoonpoolError(.invalid, "outputCapBytes must be between 1 and 1073741824") }
     runAll = request.runAll ?? false
     kernel = request.kernel
+    protectedPaths = request.protectedPaths ?? ["node_modules"]
+    guard protectedPaths.count <= 64,
+      protectedPaths.allSatisfy({ !$0.isEmpty && !$0.hasPrefix("/") && $0.utf8.count <= 4096 })
+    else {
+      throw MoonpoolError(
+        .invalid, "protectedPaths must be at most 64 relative paths, each 1 to 4096 bytes",
+        hint: #"for example ["node_modules"]; [] turns the protection off"#)
+    }
     tailBytes = min(4096, 64 * 1024 / (2 * checks.count))
   }
 }
@@ -194,12 +204,16 @@ extension Moonpool {
       if let patch {
         guard left() > 0 else { throw outOfTime("the patch was applied") }
         let applied: (result: JSONValue, bytes: UInt64, ms: Timing)
+        let apply: JSONValue = [
+          "ws": .string(workspace),
+          "protected": .array(plan.protectedPaths.map(JSONValue.string)),
+        ]
         do {
-          applied = try await vm.guestUpload("ws.apply", ["ws": .string(workspace)], timeout: .milliseconds(left())) { try patch.next() }
+          applied = try await vm.guestUpload("ws.apply", apply, timeout: .milliseconds(left())) { try patch.next() }
         } catch let error as MoonpoolError where error.code == .invalid {
           throw MoonpoolError(.invalid, "the verification VM refused the patch: \(error.message)", hint: error.hint)
         }
-        verdict.applied = ["entries", "deleted", "bytes"].reduce(into: [:]) { counts, key in
+        verdict.applied = ["entries", "deleted", "bytes", "protected"].reduce(into: [:]) { counts, key in
           if let value = applied.result[key]?.intValue { counts[key] = value }
         }
       }

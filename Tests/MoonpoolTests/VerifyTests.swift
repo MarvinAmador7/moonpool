@@ -246,4 +246,28 @@ import Testing
     #expect(stat(sandbox.home.appendingPathComponent("outputs").path, &info) == 0 && info.st_mode & 0o777 == 0o700)
     #expect(stat(sandbox.home.appendingPathComponent("outputs/\(refs[3]).stdout").path, &info) == 0 && info.st_mode & 0o777 == 0o600)
   }
+
+  @Test func `verify sends protected paths to ws.apply: node_modules by default, an override, or none`() async throws {
+    let sandbox = try await Sandbox()
+    let patch = try patchFile(sandbox)
+    func lastProtected() -> JSONValue { sandbox.agent.state.withLock { $0.appliedProtected.last ?? .null } }
+
+    _ = try await sandbox.pool.verify(VerifyRequest(template: "base", patch: patch, checks: [["true"]]))
+    #expect(lastProtected() == .array([.string("node_modules")]))
+
+    _ = try await sandbox.pool.verify(
+      VerifyRequest(template: "base", patch: patch, checks: [["true"]], protectedPaths: ["node_modules", "vendor"]))
+    #expect(lastProtected() == .array([.string("node_modules"), .string("vendor")]))
+
+    _ = try await sandbox.pool.verify(
+      VerifyRequest(template: "base", patch: patch, checks: [["true"]], protectedPaths: []))
+    #expect(lastProtected() == .array([]))
+
+    // An absolute protected path is refused before any VM is created.
+    await expectError(.invalid) {
+      _ = try await sandbox.pool.verify(
+        VerifyRequest(template: "base", patch: patch, checks: [["true"]], protectedPaths: ["/etc"]))
+    }
+    await expectNothingLeft(sandbox)
+  }
 }

@@ -138,9 +138,27 @@ pub fn apply(conn: &mut Conn, id: &Value, p: WsParams, t0: f64) -> R<()> {
         )));
     }
 
+    // Paths the patch may not touch, so clean-room verify keeps the template's tools, runner and
+    // config instead of the attempt's (SPEC §3.4). A prefix protects that entry and everything under
+    // it. Entries under one are neither written nor deleted; they are counted and reported.
+    let protected: Vec<Vec<String>> = p
+        .protected
+        .iter()
+        .filter_map(|s| rel_parts(std::path::Path::new(s)).ok())
+        .filter(|parts| !parts.is_empty())
+        .collect();
+    let is_protected = |parts: &[String]| -> bool {
+        protected.iter().any(|pre| parts.len() >= pre.len() && parts[..pre.len()] == pre[..])
+    };
+    let mut protected_skipped = 0u64;
+
     let mut deleted = 0u64;
     for path in &manifest.deleted {
         let parts = rel_parts(std::path::Path::new(path))?;
+        if is_protected(&parts) {
+            protected_skipped += 1;
+            continue;
+        }
         let Some((name, dirs)) = parts.split_last() else { continue };
         let dirs: Vec<&str> = dirs.iter().map(String::as_str).collect();
         let dir = match sys::openat2(
@@ -158,12 +176,19 @@ pub fn apply(conn: &mut Conn, id: &Value, p: WsParams, t0: f64) -> R<()> {
         }
     }
 
-    let (mut entries, mut bytes) = (0u64, 0u64);
+    let (mut entries, mut bytes, mut skipped_entries) = (0u64, 0u64, 0u64);
     let mut archive = tar::Archive::new(&mut input);
     for entry in archive.entries()? {
         let mut entry = entry?;
         let path = entry.path()?.into_owned();
         let parts = rel_parts(&path)?;
+        if is_protected(&parts) {
+            // Not written; the next iteration skips this member's body. Still counted against the
+            // manifest so a truncated archive is still detected.
+            protected_skipped += 1;
+            skipped_entries += 1;
+            continue;
+        }
         let Some((name, dirs)) = parts.split_last() else { continue };
         let dirs: Vec<&str> = dirs.iter().map(String::as_str).collect();
         let dir = files::ensure_dir(root, &dirs)?;
@@ -221,12 +246,17 @@ pub fn apply(conn: &mut Conn, id: &Value, p: WsParams, t0: f64) -> R<()> {
     }
     drop(archive);
     input.drain()?;
-    if entries != manifest.entries {
+    if entries + skipped_entries != manifest.entries {
         return Err(Fail::bad(format!(
-            "the patch's manifest lists {} entries and its archive held {entries}; the stream is damaged or was not written by ws.export",
-            manifest.entries
+            "the patch's manifest lists {} entries and its archive held {}; the stream is damaged or was not written by ws.export",
+            manifest.entries,
+            entries + skipped_entries
         )));
     }
-    conn.ok(id, json!({ "entries": entries, "deleted": deleted, "bytes": bytes, "ms": sys::round3(sys::mono_ms() - t0) }))?;
+    conn.ok(
+        id,
+        json!({ "entries": entries, "deleted": deleted, "bytes": bytes, "protected": protected_skipped,
+                "ms": sys::round3(sys::mono_ms() - t0) }),
+    )?;
     Ok(())
 }

@@ -357,7 +357,7 @@ func wsCommand(_ words: [String]) throws {
 /// `mp verify`: the checks are the `--check` values (each a JSON array) and then the argument lists after
 /// each `--`.
 func verifyCommand(_ words: [String]) throws -> Never {
-  let arguments = Arguments(words, flags: ["run-all"])
+  let arguments = Arguments(words, flags: ["run-all", "no-protect"])
   guard let template = arguments.one("template") else { fail("mp: verify needs --template", code: 2) }
   var checks: [[String]] = []
   for text in arguments.options["check"] ?? [] {
@@ -369,12 +369,16 @@ func verifyCommand(_ words: [String]) throws -> Never {
   checks += arguments.rest.split(separator: "--", omittingEmptySubsequences: true).map(Array.init)
   guard !checks.isEmpty else { fail("mp: verify needs at least one check: --check JSON-ARGV, or -- ARGV...", code: 2) }
   let env = arguments.pairs("env")
+  // --protect PATH (repeatable) sets the protected prefixes; --no-protect turns protection off;
+  // neither uses the default (node_modules).
+  let protectedPaths: [String]? = arguments.flags.contains("no-protect") ? [] : arguments.options["protect"]
   let request = VerifyRequest(
     template: template, patch: arguments.one("patch").map { URL(fileURLWithPath: $0).standardizedFileURL.path },
     path: arguments.one("path"), base: arguments.one("base"), checks: checks, env: env.isEmpty ? nil : env, cwd: arguments.one("cwd"),
     cpus: arguments.int("cpus").map(Int.init), memoryMb: arguments.int("mem").flatMap { UInt64(exactly: $0) },
     timeoutMs: arguments.int("timeout").map(Int.init), outputCapBytes: arguments.int("cap").map(Int.init),
-    runAll: arguments.flags.contains("run-all") ? true : nil, idemKey: arguments.one("idem"))
+    runAll: arguments.flags.contains("run-all") ? true : nil, idemKey: arguments.one("idem"),
+    protectedPaths: protectedPaths)
   let result = try client.verify(request)
   print(WireJSON.pretty(result))
   exit(result.passed ? 0 : 1)

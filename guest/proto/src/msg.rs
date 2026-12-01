@@ -273,6 +273,10 @@ pub struct WsParams {
     pub flatten: Option<bool>,
     /// apply: skip the check that the patch was made against the same base.
     pub force: Option<bool>,
+    /// apply: workspace-relative path prefixes the patch may not touch, so a clean-room verify keeps
+    /// the template's tools, runner and config instead of the attempt's (SPEC §3.4). A prefix
+    /// protects that entry and everything under it; entries under one are neither written nor deleted.
+    pub protected: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

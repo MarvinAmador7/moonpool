@@ -557,11 +557,16 @@ public struct VerifyRequest: Codable, Sendable, Equatable {
   public var runAll: Bool?
   public var kernel: String?
   public var idemKey: String?
+  /// Workspace-relative path prefixes the patch may not touch, so the clean room keeps the template's
+  /// tools, runner and config instead of the attempt's (SPEC §3.4). A prefix protects that entry and
+  /// everything under it. `nil` uses the default `["node_modules"]`; `[]` turns the protection off.
+  public var protectedPaths: [String]?
 
   public init(
     template: String, patch: String? = nil, path: String? = nil, base: String? = nil, checks: [[String]],
     env: [String: String]? = nil, cwd: String? = nil, cpus: Int? = nil, memoryMb: UInt64? = nil, timeoutMs: Int? = nil,
-    outputCapBytes: Int? = nil, runAll: Bool? = nil, kernel: String? = nil, idemKey: String? = nil
+    outputCapBytes: Int? = nil, runAll: Bool? = nil, kernel: String? = nil, idemKey: String? = nil,
+    protectedPaths: [String]? = nil
   ) {
     self.template = template
     self.patch = patch
@@ -577,6 +582,7 @@ public struct VerifyRequest: Codable, Sendable, Equatable {
     self.runAll = runAll
     self.kernel = kernel
     self.idemKey = idemKey
+    self.protectedPaths = protectedPaths
   }
 }
 

@@ -56,6 +56,8 @@ public final class FakeAgent: @unchecked Sendable {
     public var base = "base-0"
     /// Every stream `ws.apply` received, whole.
     public var applied: [Data] = []
+    /// The `protected` parameter of every `ws.apply`.
+    public var appliedProtected: [JSONValue] = []
     public var execs: [ExecRequest] = []
   }
 
@@ -352,6 +354,7 @@ public final class FakeAgent: @unchecked Sendable {
   }
 
   private func apply(_ channel: FrameChannel, _ id: UInt64, _ params: JSONValue, _ fault: Fault) {
+    state.withLock { $0.appliedProtected.append(params["protected"] ?? .null) }
     if fault == .applyWithoutReading {
       reply(channel, id, ["entries": 1, "deleted": 0, "bytes": 14])
       return
