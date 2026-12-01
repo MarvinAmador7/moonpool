@@ -21,6 +21,8 @@ mod files;
 #[cfg(target_os = "linux")]
 mod patch;
 #[cfg(target_os = "linux")]
+mod restore;
+#[cfg(target_os = "linux")]
 mod sys;
 #[cfg(target_os = "linux")]
 mod tree;
@@ -55,7 +57,7 @@ pub fn log(msg: &str) {
 mod agent {
     use crate::conn::{Conn, Fail, R};
     use crate::files::{self, ROOT};
-    use crate::{cgroup, egress, exec, log, patch, sys, ws};
+    use crate::{cgroup, egress, exec, log, patch, restore, sys, ws};
     use moonpool_proto::frame::FrameType;
     use moonpool_proto::msg::{self, HandshakeParams, HelloParams, HelloResult, Request, PROTOCOL};
     use serde::de::DeserializeOwned;
@@ -677,8 +679,11 @@ mod agent {
         )
     }
 
-    /// SPEC §4.4, steps 1 to 3 and 6. Steps 4 and 5 (restarting what holds
-    /// randomness, restore hooks) are not built yet.
+    /// SPEC §4.4, the full post-restore handshake. Steps 1 to 3 fix identity
+    /// (entropy, clock, hostname/machine-id/boot_id), step 4 is a no-op today
+    /// (nothing the agent itself holds carries a duplicated random stream; see
+    /// below), step 5 runs the restore hooks and the generation notices
+    /// (`restore`), and step 6 thaws and replies.
     fn handshake(p: &HandshakeParams) -> R<Value> {
         let _g = LIFECYCLE.lock();
         // 1. New entropy, then re-key the generator. Fatal if either fails:
@@ -754,7 +759,8 @@ mod agent {
                 let _ = write_in_root("/etc/machine-id", format!("{}\n", id.trim()).as_bytes());
             }
         }
-        if p.fork || p.generation > 0 {
+        let is_restore = p.fork || p.generation > 0;
+        if is_restore {
             // boot_id cannot be regenerated; a fresh value is bound over it
             // here and in every exec's /proc.
             let target = "/proc/sys/kernel/random/boot_id";
@@ -763,13 +769,27 @@ mod agent {
                 let _ = sys::mount(Some(exec::BOOT_ID), target, None, libc::MS_BIND, None);
             }
         }
+        // 4. Kill and restart anything the agent itself started that holds
+        // randomness. There is nothing to do: the only thing the agent spawns
+        // is its loopback egress forwarder, which holds no randomness (it
+        // relays bytes and its CA and keys live host-side, §5.1), and its open
+        // connections do not survive a restore anyway (§4.1). Every other
+        // random stream belongs to a workload process, handled by step 5's
+        // hooks or by the caller's fork-safe guarantee (§4.4).
+        //
+        // 5. Restore hooks, then the generation notices. Identity is fixed and
+        // the filesystem is thawed (step 6's first half), so hooks can run and
+        // the notice file can be written; this is before the reply, per the
+        // step order. Never fatal: a failing hook or notice is reported, not a
+        // handshake failure.
+        let restore = restore::run(p.generation, is_restore);
         // 6, second half.
         if was_frozen {
             cgroup::freeze_all(false);
             FROZEN.store(false, Ordering::SeqCst);
         }
         GENERATION.store(p.generation, Ordering::SeqCst);
-        Ok(json!({ "generation": p.generation }))
+        Ok(json!({ "generation": p.generation, "restore": restore }))
     }
 
     fn write_in_root(path: &str, data: &[u8]) -> io::Result<()> {
