@@ -1,0 +1,244 @@
+.wrap {
+  width: min(100% - 2 * var(--gutter), 1500px);
+  margin-inline: auto;
+}
+.label {
+  font: 500 0.8125rem / 1.4 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.hero {
+  position: relative;
+  isolation: isolate;
+  --gutter: clamp(20px, 5.25vw, 96px);
+  overflow: hidden;
+  background: var(--night);
+  color: #f1efe6;
+}
+.heroTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 68px;
+  white-space: nowrap;
+  border-bottom: 1px solid #ffffff21;
+  color: #b3b2bf;
+}
+.status {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  background: #e6bf89;
+  border-radius: 50%;
+}
+.stage {
+  position: relative;
+  display: grid;
+  align-items: center;
+  min-height: clamp(514px, 43vw, 685px);
+}
+.intro {
+  position: relative;
+  z-index: 1;
+  padding-block: 52px;
+  width: fit-content;
+}
+.intro h1 {
+  margin: 0 0 22px;
+  font:
+    400 clamp(4rem, 10vw, 10.5rem) / 0.9 var(--font-geist-pixel),
+    var(--sans);
+  letter-spacing: -0.022em;
+}
+.tagline,
+.lead {
+  margin: 0;
+}
+.tagline {
+  max-width: 21ch;
+  font: 500 clamp(1.45rem, 2.55vw, 2.75rem) / 1.12 var(--sans);
+  letter-spacing: -0.025em;
+}
+.tagline span {
+  color: #c5b8ef;
+  white-space: nowrap;
+}
+.lead {
+  max-width: 39ch;
+  margin-top: 16px;
+  color: #cbc9d2;
+}
+.github {
+  display: inline-flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 24px;
+  min-height: 46px;
+  padding-inline: 15px;
+  margin-top: 26px;
+  background: #ece9de;
+  color: #14121c;
+  text-decoration: none;
+}
+.github:hover {
+  background: #ddd2f7;
+}
+.hero :focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 4px;
+}
+.art {
+  position: absolute;
+  z-index: -1;
+  inset: 0 calc(-1 * var(--gutter)) 0 29%;
+  margin: 0;
+}
+.art canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  mask-image: linear-gradient(90deg, transparent, black 35%);
+}
+.heroBase {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  padding-block: 20px 29px;
+  border-top: 1px solid #ffffff21;
+}
+.featureLabels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px clamp(20px, 4vw, 64px);
+  margin: 0;
+}
+.featureLabels > div {
+  position: relative;
+}
+.featureLabels dt {
+  color: #f1efe6;
+}
+.desktopStack {
+  display: inline;
+}
+.featureIcon {
+  display: block;
+  width: 54px;
+  height: 40px;
+  margin: 0 0 10px;
+  fill: none;
+  stroke: #c5b8ef;
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.featureIcon .dim {
+  stroke: #716b8a;
+}
+.featureIcon .accent {
+  stroke: #f1efe6;
+}
+.featureLabels dd {
+  margin: 4px 0 0;
+  color: #b3b2bf;
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+.motion {
+  flex: 0 0 auto;
+  font: 0.8125rem var(--mono);
+  color: #b3b2bf;
+  background: transparent;
+  border: 0;
+  min-height: 44px;
+  padding-inline: 9px;
+  cursor: pointer;
+}
+.motion:hover {
+  color: #f1efe6;
+  text-decoration: underline;
+}
+@media (prefers-reduced-motion: reduce) {
+  .motion {
+    display: none;
+  }
+}
+@media (max-width: 730px) {
+  .heroTop {
+    min-height: 54px;
+  }
+  .heroTop .status,
+  .heroTop .stack {
+    font-size: 0.6875rem;
+    letter-spacing: 0.04em;
+  }
+  .heroTop .desktopStack {
+    display: none;
+  }
+  .stage {
+    display: block;
+    min-height: 0;
+  }
+  .intro {
+    padding: 30px 0 0;
+  }
+  .intro h1 {
+    font-size: clamp(3.5rem, 14.6vw, 6.7rem);
+    margin-bottom: 15px;
+  }
+  .lead {
+    margin-top: 12px;
+  }
+  .github {
+    margin-top: 16px;
+  }
+  .art {
+    position: relative;
+    inset: auto;
+    height: clamp(180px, 51vw, 340px);
+    margin-inline: calc(-1 * var(--gutter));
+  }
+  .art canvas {
+    mask-image: none;
+  }
+  .heroBase {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    padding-block: 16px 14px;
+  }
+  .featureLabels > div {
+    min-height: 48px;
+    padding-left: 4.5rem;
+  }
+  .featureIcon {
+    position: absolute;
+    top: 2px;
+    left: 0;
+    margin: 0;
+  }
+  .featureLabels {
+    grid-template-columns: 1fr;
+    gap: 15px;
+  }
+  .featureLabels dd {
+    margin-top: 2px;
+  }
+  .featureLabels dt {
+    font-size: 0.75rem;
+    letter-spacing: 0.04em;
+  }
+  .motion {
+    align-self: end;
+    min-height: 36px;
+    padding-inline: 2px;
+  }
+}

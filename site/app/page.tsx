@@ -1,0 +1,108 @@
+import { HeroScene } from "./hero-scene";
+import styles from "./hero.module.css";
+
+export default function Home() {
+  return (
+    <main>
+      <section className={styles.hero} aria-labelledby="title">
+        <div className={`${styles.heroTop} ${styles.wrap}`}>
+          <span className={`${styles.status} ${styles.label}`}>
+            Apple Silicon
+          </span>
+          <span className={`${styles.stack} ${styles.label}`}>
+            Swift host · Rust guest
+            <span className={styles.desktopStack}> · macOS only</span>
+          </span>
+        </div>
+        <HeroScene intro={<HeroIntro />} features={<HeroFeatures />} />
+      </section>
+    </main>
+  );
+}
+
+function HeroIntro() {
+  return (
+    <div className={styles.intro}>
+      <h1 id="title">Moonpool</h1>
+      <p className={styles.tagline}>
+        Give every coding agent its own Linux&nbsp;VM. <span>On your Mac.</span>
+      </p>
+      <p className={styles.lead}>
+        Built for Apple Silicon on Apple’s Virtualization.framework.
+      </p>
+      <a
+        className={`${styles.github} ${styles.label}`}
+        href="https://github.com/MarvinAmador7/moonpool"
+      >
+        View on GitHub <span aria-hidden="true">↗</span>
+      </a>
+    </div>
+  );
+}
+
+function HeroFeatures() {
+  return (
+    <dl className={styles.featureLabels}>
+      <div>
+        <dt className={styles.label}>
+          <svg
+            className={styles.featureIcon}
+            viewBox="0 0 54 40"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <path className={styles.dim} d="m3 20 16 7 16-7M3 26l16 7 16-7" />
+            <path d="m3 14 16-7 16 7-16 7z" />
+            <path
+              className={styles.accent}
+              d="M28 29h13a7 7 0 0 0 0-14h-3m4-4-4 4 4 4"
+            />
+          </svg>
+          Undo for agents
+        </dt>
+        <dd>
+          Checkpoint the workspace. Branch in place. Roll back or export a
+          patch.
+        </dd>
+      </div>
+      <div>
+        <dt className={styles.label}>
+          <svg
+            className={styles.featureIcon}
+            viewBox="0 0 54 40"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <path
+              className={styles.dim}
+              d="M6 11 16 6l10 5v18l-10 5-10-5zM6 11l10 5 10-5m-10 5v18"
+            />
+            <path d="M30 5v30" strokeDasharray="2 4" />
+            <circle className={styles.accent} cx="44" cy="13" r="6" />
+            <path className={styles.accent} d="M44 19v14h-4m4-5h-4" />
+          </svg>
+          Keys stay on the host
+        </dt>
+        <dd>No guest network card. The host broker adds credentials.</dd>
+      </div>
+      <div>
+        <dt className={styles.label}>
+          <svg
+            className={styles.featureIcon}
+            viewBox="0 0 54 40"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <path className={styles.dim} d="M5 29v6h44v-6M9 29h36" />
+            <path d="m14 10 13-5 13 5v9l-13 5-13-5zM14 10l13 5 13-5m-13 5v9" />
+            <path className={styles.accent} d="M27 22v9m-3-3 3 3 3-3" />
+          </svg>
+          Park idle agents
+        </dt>
+        <dd>
+          Save idle VMs to disk, free their RAM, and resume where they left off.
+        </dd>
+      </div>
+    </dl>
+  );
+}

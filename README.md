@@ -8,6 +8,7 @@ Status: **design.** Start with [SPEC.md](SPEC.md) (draft 3). No release yet.
 
 ## Layout
 - `SPEC.md`: the design spec. Claims are tagged [T] tested, [T mini] tested on the Mac mini, [V] documented, [3P] third party, [I] inferred, [U] unknown.
+- [`site/`](site/README.md) is the Next.js website. It has its own npm package and lockfile.
 - `spikes/`: the throwaway code behind the measurements:
   - `vz-host/main.swift`: a Virtualization.framework host tool, ad-hoc signed with `vz.entitlements`;
   - `guest-init/init.c`: a static PID 1 with a line protocol on vsock port 5000.
