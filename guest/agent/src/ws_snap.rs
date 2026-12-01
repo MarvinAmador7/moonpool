@@ -60,6 +60,9 @@ pub struct ExecView {
     pub path: String,
     /// The branch's snapshot to bind over it, for a branch's exec.
     pub branch_mount: Option<String>,
+    /// A branch's `cpusEach`, the CPU cap (in vCPUs) to put on this exec's
+    /// cgroup. `None` for a non-branch exec or a branch with no cap.
+    pub cpus_each: Option<f64>,
     pub tx: u64,
 }
 
@@ -86,6 +89,10 @@ struct Tx {
     snap: Option<String>,
     /// A branch: the read-only snapshot it was made from.
     group: Option<String>,
+    /// A branch: the CPU cap (in vCPUs) its execs get, from `ws.branch`'s
+    /// `cpusEach`. `None` for a transaction, or a branch with no cap.
+    #[serde(default)]
+    cpus_each: Option<f64>,
     /// Frozen when the transaction closed; counted live while it is open.
     changed: u64,
 }
@@ -703,14 +710,14 @@ impl Ws {
         TxInfo { id: t.id, name: t.name.clone(), parent: t.parent, at: t.at, changed: self.changed_of(t), kind: t.kind, state: t.state }
     }
 
-    fn new_tx(&mut self, name: Option<String>, parent: Option<u64>, kind: TxKind, snap: String, group: Option<String>) -> u64 {
+    fn new_tx(&mut self, name: Option<String>, parent: Option<u64>, kind: TxKind, snap: String, group: Option<String>, cpus_each: Option<f64>) -> u64 {
         let id = self.meta.next_tx;
         self.meta.next_tx += 1;
         let name = name.filter(|n| !n.is_empty()).unwrap_or_else(|| match kind {
             TxKind::Tx => format!("tx-{id}"),
             TxKind::Branch => format!("branch-{id}"),
         });
-        self.meta.txs.push(Tx { id, name, parent, at: sys::wall_ms(), kind, state: TxState::Open, snap: Some(snap), group, changed: 0 });
+        self.meta.txs.push(Tx { id, name, parent, at: sys::wall_ms(), kind, state: TxState::Open, snap: Some(snap), group, cpus_each, changed: 0 });
         id
     }
 
@@ -766,7 +773,7 @@ impl Ws {
             self.meta.head = match (target.parent, target.snap) {
                 (Some(parent), _) => parent,
                 // Undoing the root: start again from the same base snapshot.
-                (None, Some(snap)) => self.new_tx(Some("open".into()), None, TxKind::Tx, snap, None),
+                (None, Some(snap)) => self.new_tx(Some("open".into()), None, TxKind::Tx, snap, None, None),
                 (None, None) => self.meta.head,
             };
         }
@@ -1019,7 +1026,7 @@ pub fn open(path: &str, t0: f64) -> R<Value> {
         fs::create_dir_all(ws.snaps())?;
         ballast_ensure();
         ws.take_snapshot(&ws.live()?, "t1", true)?;
-        ws.meta.head = ws.new_tx(Some("open".into()), None, TxKind::Tx, "t1".into(), None);
+        ws.meta.head = ws.new_tx(Some("open".into()), None, TxKind::Tx, "t1".into(), None, None);
         ws.save()
     })();
     if let Err(e) = setup {
@@ -1057,7 +1064,7 @@ pub fn begin(p: &WsParams, t0: f64) -> R<Value> {
         let parent = ws.meta.head;
         let snap = format!("t{}", ws.meta.next_tx);
         ws.take_snapshot(&ws.live()?, &snap, true)?;
-        let id = ws.new_tx(p.name.clone(), Some(parent), TxKind::Tx, snap.clone(), None);
+        let id = ws.new_tx(p.name.clone(), Some(parent), TxKind::Tx, snap.clone(), None, None);
         ws.meta.head = id;
         if let Err(e) = ws.save() {
             ws.meta.txs.pop();
@@ -1184,6 +1191,11 @@ pub fn branch(p: &WsParams, t0: f64) -> R<Value> {
         if count == 0 || count > MAX_BRANCHES {
             return Err(Fail::bad(format!("ws.branch count must be 1 to {MAX_BRANCHES}, got {count}")));
         }
+        if let Some(c) = p.cpus_each {
+            if !c.is_finite() || c <= 0.0 {
+                return Err(Fail::bad(format!("ws.branch cpusEach must be a positive number of vCPUs (fractional is fine), got {c}")));
+            }
+        }
         ws.room()?;
         let parent = ws.meta.head;
         // One read-only snapshot, then the branches from it: they start
@@ -1201,7 +1213,7 @@ pub fn branch(p: &WsParams, t0: f64) -> R<Value> {
                 };
                 let snap = format!("b{}", ws.meta.next_tx);
                 ws.take_snapshot(&from, &snap, false)?;
-                let id = ws.new_tx(name, Some(parent), TxKind::Branch, snap, Some(group.clone()));
+                let id = ws.new_tx(name, Some(parent), TxKind::Branch, snap, Some(group.clone()), p.cpus_each);
                 out.push(json!({ "id": id, "name": ws.tx(id).map(|t| t.name.clone()) }));
             }
             ws.save()?;
@@ -1341,7 +1353,7 @@ const EXIT_COUNT_LIMIT: usize = 20_000;
 
 pub fn exec_view(ws_id: &str, branch: Option<&TxRef>) -> R<ExecView> {
     with(ws_id, |ws| match branch {
-        None => Ok(ExecView { path: ws.meta.path.clone(), branch_mount: None, tx: ws.meta.head }),
+        None => Ok(ExecView { path: ws.meta.path.clone(), branch_mount: None, cpus_each: None, tx: ws.meta.head }),
         Some(r) => {
             let b = ws.find(r)?;
             if b.kind != TxKind::Branch {
@@ -1355,6 +1367,7 @@ pub fn exec_view(ws_id: &str, branch: Option<&TxRef>) -> R<ExecView> {
                 (true, Some(s)) => Ok(ExecView {
                     path: ws.meta.volume.clone(),
                     branch_mount: Some(ws.snaps().join(s).to_string_lossy().into_owned()),
+                    cpus_each: b.cpus_each,
                     tx: b.id,
                 }),
                 _ => Err(Fail::state(format!("branch {} '{}' was dropped", b.id, b.name))),

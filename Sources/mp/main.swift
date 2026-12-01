@@ -41,7 +41,7 @@ let usage = """
     secret list | secret delete NAME        list shows names and dates, never values
 
     ws open VM PATH | ws begin VM WS NAME | ws commit VM WS | ws rollback VM WS [TO]
-    ws diff VM WS | ws log VM WS | ws changed-since VM WS NAME | ws branch VM WS COUNT
+    ws diff VM WS | ws log VM WS | ws changed-since VM WS NAME | ws branch VM WS COUNT [--cpus-each N]
     ws export VM WS TX OUT                  the patch since the workspace's base, into the new file OUT
 
     verify --template T [--patch FILE] [--path DIR] [--base ID] [--env K=V]... [--cwd DIR]
@@ -99,6 +99,11 @@ struct Arguments {
   func int(_ name: String) -> Int64? {
     guard let text = one(name) else { return nil }
     guard let value = Int64(text) else { fail("mp: --\(name) needs a number, got \(text)") }
+    return value
+  }
+  func double(_ name: String) -> Double? {
+    guard let text = one(name) else { return nil }
+    guard let value = Double(text) else { fail("mp: --\(name) needs a number, got \(text)") }
     return value
   }
   func pairs(_ name: String) -> [String: String] {
@@ -350,7 +355,9 @@ func wsCommand(_ words: [String]) throws {
     show(try client.call("ws.changedSince", ["vm": vm, "ws": .string(arguments.at(1, "WS")), "tx": TxRef(parsing: arguments.at(2, "NAME")).json]))
   case "branch":
     guard let count = Int64(arguments.at(2, "COUNT")) else { fail("mp: COUNT must be a number", code: 2) }
-    show(try client.call("ws.branch", ["vm": vm, "ws": .string(arguments.at(1, "WS")), "count": .int(count)]))
+    var params: [String: JSONValue] = ["vm": vm, "ws": .string(arguments.at(1, "WS")), "count": .int(count)]
+    if let cpusEach = arguments.double("cpus-each") { params["cpusEach"] = .double(cpusEach) }
+    show(try client.call("ws.branch", .object(params)))
   case "export":
     guard case .string(let id) = vm else { fail("mp: bad VM") }
     show(try client.export(vm: id, ws: arguments.at(1, "WS"), tx: TxRef(parsing: arguments.at(2, "TX")), to: arguments.at(3, "OUT")))

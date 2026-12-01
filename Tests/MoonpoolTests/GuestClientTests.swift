@@ -92,6 +92,18 @@ func expectError(_ code: ErrorCode, _ body: () async throws -> Void, sourceLocat
     #expect(execs[1].memoryMb == nil && execs[1].maxPids == nil)
   }
 
+  @Test func `ws.branch carries cpusEach to the agent`() async throws {
+    let capped = try await agent.call("ws.branch", ["ws": "ws-1", "count": 8, "cpusEach": 1.0], timeoutMs: 2000)
+    #expect(capped.result["branches"]?.arrayValue?.count == 8)
+    #expect(capped.result["echo"]?["cpusEach"]?.doubleValue == 1.0)
+    // A fractional cap round-trips as a number.
+    let half = try await agent.call("ws.branch", ["ws": "ws-1", "count": 2, "cpusEach": 0.5], timeoutMs: 2000)
+    #expect(half.result["echo"]?["cpusEach"]?.doubleValue == 0.5)
+    // Absent cpusEach stays absent: no cap, as before.
+    let uncapped = try await agent.call("ws.branch", ["ws": "ws-1", "count": 2], timeoutMs: 2000)
+    #expect(uncapped.result["echo"]?["cpusEach"] == nil)
+  }
+
   @Test func `stdin reaches the process and an empty frame closes it`() async throws {
     let session = try await agent.exec(ExecRequest(argv: ["cat"], stdin: true))
     let payload = Data((0..<(3 << 20)).map { UInt8(truncatingIfNeeded: $0) })  // three frames' worth

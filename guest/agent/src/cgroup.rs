@@ -25,7 +25,7 @@ pub fn init() -> io::Result<()> {
     )?;
     fs::create_dir_all(ROOT)?;
     for dir in [MOUNT, ROOT] {
-        for c in ["+memory", "+io", "+pids"] {
+        for c in ["+memory", "+io", "+pids", "+cpu"] {
             let _ = fs::write(format!("{dir}/cgroup.subtree_control"), c);
         }
     }
@@ -77,16 +77,21 @@ impl Cgroup {
         let _ = fs::write(self.dir.join("cgroup.kill"), "1");
     }
 
-    /// Caps the cgroup's memory (bytes) and/or the processes it may hold. Set
-    /// before the exec is cloned into it. The `memory` and `pids` controllers
-    /// are turned on in `init`; a write that still fails (an old kernel) loses
-    /// only that limit, as elsewhere here.
-    pub fn set_limits(&self, memory_max_bytes: Option<u64>, pids_max: Option<i64>) {
+    /// Caps the cgroup's memory (bytes), the processes it may hold, and/or its
+    /// CPU bandwidth (`cpu.max` as `(quota, period)` microseconds: the cgroup
+    /// may run `quota` out of every `period`). Set before the exec is cloned
+    /// into it. The `memory`, `pids` and `cpu` controllers are turned on in
+    /// `init`; a write that still fails (an old kernel, or a controller the
+    /// host did not delegate) loses only that limit, as elsewhere here.
+    pub fn set_limits(&self, memory_max_bytes: Option<u64>, pids_max: Option<i64>, cpu_max: Option<(u64, u64)>) {
         if let Some(bytes) = memory_max_bytes {
             let _ = fs::write(self.dir.join("memory.max"), bytes.to_string());
         }
         if let Some(n) = pids_max {
             let _ = fs::write(self.dir.join("pids.max"), n.to_string());
+        }
+        if let Some((quota, period)) = cpu_max {
+            let _ = fs::write(self.dir.join("cpu.max"), format!("{quota} {period}"));
         }
     }
 
@@ -169,7 +174,7 @@ mod tests {
         }
         // Children of the root can have these controllers only if the root
         // delegates them; systemd usually has, and this is a no-op if so.
-        let _ = fs::write("/sys/fs/cgroup/cgroup.subtree_control", "+memory +pids");
+        let _ = fs::write("/sys/fs/cgroup/cgroup.subtree_control", "+memory +pids +cpu");
         let dir = PathBuf::from(MOUNT).join(name);
         let _ = fs::remove_dir(&dir);
         fs::create_dir(&dir).ok()?;
@@ -238,20 +243,40 @@ mod tests {
     #[test]
     fn set_limits_writes_the_cgroup_files() {
         let Some(cg) = try_cgroup("mp-test-write") else { return };
-        cg.set_limits(Some(128 << 20), Some(42));
+        cg.set_limits(Some(128 << 20), Some(42), None);
         assert_eq!(crate::sys::read_trim(cg.dir.join("memory.max")).as_deref(), Some("134217728"));
         assert_eq!(crate::sys::read_trim(cg.dir.join("pids.max")).as_deref(), Some("42"));
         // No limit set: the files keep their "max" default.
         let Some(none) = try_cgroup("mp-test-none") else { return };
-        none.set_limits(None, None);
+        none.set_limits(None, None, None);
         assert_eq!(crate::sys::read_trim(none.dir.join("memory.max")).as_deref(), Some("max"));
         assert_eq!(crate::sys::read_trim(none.dir.join("pids.max")).as_deref(), Some("max"));
     }
 
     #[test]
+    fn cpu_limit_writes_cpu_max() {
+        let Some(cg) = try_cgroup("mp-test-cpu") else { return };
+        // The `cpu` controller may not be delegated here; if so, cpu.max is
+        // absent and there is nothing to assert (set_limits loses only that
+        // limit, as in production).
+        if !cg.dir.join("cpu.max").exists() {
+            return;
+        }
+        // One vCPU of bandwidth: quota equals the period.
+        cg.set_limits(None, None, Some((100_000, 100_000)));
+        assert_eq!(crate::sys::read_trim(cg.dir.join("cpu.max")).as_deref(), Some("100000 100000"));
+        // Half a vCPU: quota is half the period.
+        cg.set_limits(None, None, Some((50_000, 100_000)));
+        assert_eq!(crate::sys::read_trim(cg.dir.join("cpu.max")).as_deref(), Some("50000 100000"));
+        // Two vCPUs: quota above a single period is allowed.
+        cg.set_limits(None, None, Some((200_000, 100_000)));
+        assert_eq!(crate::sys::read_trim(cg.dir.join("cpu.max")).as_deref(), Some("200000 100000"));
+    }
+
+    #[test]
     fn memory_limit_kills_an_exec_that_exceeds_it() {
         let Some(cg) = try_cgroup("mp-test-mem") else { return };
-        cg.set_limits(Some(64 << 20), None);
+        cg.set_limits(Some(64 << 20), None, None);
         let _ = fs::write(cg.dir.join("memory.swap.max"), "0"); // no swap to hide behind
         let pid = unsafe { spawn_into(&cg, hog_memory) };
         assert!(pid > 0, "clone3 failed: {}", std::io::Error::last_os_error());
@@ -263,7 +288,7 @@ mod tests {
     #[test]
     fn pids_limit_caps_process_creation() {
         let Some(cg) = try_cgroup("mp-test-pids") else { return };
-        cg.set_limits(None, Some(1)); // the exec itself is the one allowed pid
+        cg.set_limits(None, Some(1), None); // the exec itself is the one allowed pid
         let pid = unsafe { spawn_into(&cg, fork_once) };
         assert!(pid > 0, "clone3 failed: {}", std::io::Error::last_os_error());
         let status = wait(pid);

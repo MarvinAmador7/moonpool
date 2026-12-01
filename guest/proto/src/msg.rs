@@ -271,6 +271,11 @@ pub struct WsParams {
     pub branch: Option<TxRef>,
     /// branch: how many.
     pub count: Option<u32>,
+    /// branch: cap the CPU each branch's execs may use, as a number of vCPUs
+    /// (cpu bandwidth, fractional allowed). Absent: no cap. Recorded on each
+    /// branch; every exec bound to it gets this cap on its cgroup `cpu.max`.
+    #[serde(rename = "cpusEach")]
+    pub cpus_each: Option<f64>,
     /// diff, changedSince: most entries to return.
     pub limit: Option<usize>,
     /// commit: `false` keeps the layer instead of merging it into the parent.
@@ -468,9 +473,13 @@ mod tests {
         let v = serde_json::to_value(&t).unwrap();
         assert_eq!(v["kind"], "branch");
         assert_eq!(v["state"], "rolledBack");
-        let p: WsParams = serde_json::from_value(json!({"ws":"w1","to":"try","count":8})).unwrap();
+        let p: WsParams = serde_json::from_value(json!({"ws":"w1","to":"try","count":8,"cpusEach":1.5})).unwrap();
         assert_eq!(p.to, Some(TxRef::Name("try".into())));
         assert_eq!(p.count, Some(8));
+        assert_eq!(p.cpus_each, Some(1.5));
+        // Absent cpusEach stays None (no cap).
+        let p: WsParams = serde_json::from_value(json!({"ws":"w1","count":8})).unwrap();
+        assert_eq!(p.cpus_each, None);
         let m: Manifest = serde_json::from_str(r#"{"base":"git:abc","deleted":["x"],"entries":2,"bytes":9}"#).unwrap();
         assert_eq!(m.deleted, ["x"]);
         // A manifest with no non-UTF-8 deletions omits deletedBytes.

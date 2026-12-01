@@ -306,6 +306,17 @@ fn stage_message(stage: u8, errno: i32, p: &ExecStart, cwd: &str, user: &User) -
     }
 }
 
+/// Turns a branch's `cpusEach` (a number of vCPUs, fractional allowed) into a
+/// cgroup `cpu.max` pair `(quota, period)` in microseconds, over a 100 ms
+/// period: the exec may run `cpusEach × period` out of every period. The
+/// quota is floored at the kernel's 1 ms minimum, and not capped to the VM's
+/// vCPU count — a value at or above the online CPUs simply never throttles.
+fn cpu_bandwidth(cpus: f64) -> (u64, u64) {
+    const PERIOD_US: f64 = 100_000.0;
+    let quota = (cpus * PERIOD_US).round().clamp(1_000.0, u64::MAX as f64) as u64;
+    (quota, PERIOD_US as u64)
+}
+
 /// Handles one `exec.start` to its exit event. The connection is the
 /// exec's from here on.
 pub fn start(conn: &mut Conn, id: &Value, p: ExecStart, t0: f64) -> R<()> {
@@ -403,9 +414,11 @@ pub fn start(conn: &mut Conn, id: &Value, p: ExecStart, t0: f64) -> R<()> {
 
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let cg = Arc::new(Cgroup::create(&format!("x{seq}")).map_err(|e| Fail::new("io", format!("cannot create a cgroup: {e}")))?);
-    // Cap this exec's memory and process count before anything is cloned into
-    // the cgroup, so the limits hold for the very first process.
-    cg.set_limits(p.memory_mb.map(|mb| mb.saturating_mul(1024 * 1024)), p.max_pids);
+    // Cap this exec's memory, process count and, for a branch's exec, its CPU
+    // bandwidth before anything is cloned into the cgroup, so the limits hold
+    // for the very first process.
+    let cpu_max = view.as_ref().and_then(|v| v.cpus_each).map(cpu_bandwidth);
+    cg.set_limits(p.memory_mb.map(|mb| mb.saturating_mul(1024 * 1024)), p.max_pids, cpu_max);
     let cg_fd = cg.fd()?;
 
     let setup = Setup {
@@ -655,4 +668,22 @@ fn resize(params: &Value, master: Option<&File>) -> R<Value> {
         return Err(std::io::Error::last_os_error().into());
     }
     Ok(json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cpu_bandwidth;
+
+    #[test]
+    fn cpu_bandwidth_is_cpus_times_the_period() {
+        // One vCPU: quota equals the 100 ms period.
+        assert_eq!(cpu_bandwidth(1.0), (100_000, 100_000));
+        // Fractional caps scale the quota.
+        assert_eq!(cpu_bandwidth(0.5), (50_000, 100_000));
+        assert_eq!(cpu_bandwidth(2.5), (250_000, 100_000));
+        // Several vCPUs: quota above a single period is allowed.
+        assert_eq!(cpu_bandwidth(8.0), (800_000, 100_000));
+        // A tiny cap is floored at the kernel's 1 ms minimum quota.
+        assert_eq!(cpu_bandwidth(0.0001), (1_000, 100_000));
+    }
 }

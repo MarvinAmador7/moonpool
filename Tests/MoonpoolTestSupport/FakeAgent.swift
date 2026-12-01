@@ -201,7 +201,7 @@ public final class FakeAgent: @unchecked Sendable {
       reply(channel, id, ["ok": true, "echo": params])
     case "ws.branch":
       let count = params["count"]?.intValue ?? 0
-      reply(channel, id, ["branches": .array((0..<max(0, min(count, 64))).map { .string("b\($0)") })])
+      reply(channel, id, ["branches": .array((0..<max(0, min(count, 64))).map { .string("b\($0)") }), "echo": params])
     case "ws.export":
       let tar = Data("fake-tar-bytes".utf8)
       reply(channel, id, ["base": "base-0", "deleted": [], "entries": 1, "bytes": .int(Int64(tar.count))])
