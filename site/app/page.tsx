@@ -16,7 +16,7 @@ function HeroIntro() {
     <div className={styles.intro}>
       <h1 id="title">Moonpool</h1>
       <p className={styles.tagline}>
-        Secure, lightweight Linux VMs <span>for agents.</span>
+        Secure, lightweight Linux VMs <span>for macOS agents.</span>
       </p>
       <p className={styles.lead}>
         Park idle VMs to free memory. Control network access from macOS.
