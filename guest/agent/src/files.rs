@@ -42,7 +42,7 @@ pub fn read_in_root(path: &str, max: u64) -> io::Result<Vec<u8>> {
 /// Splits a guest path into its components, refusing `..` and empty paths.
 pub fn components(path: &str) -> R<Vec<&str>> {
     let parts: Vec<&str> = path.split('/').filter(|c| !c.is_empty() && *c != ".").collect();
-    if parts.iter().any(|c| *c == "..") {
+    if parts.contains(&"..") {
         return Err(Fail::bad(format!("path '{path}' contains '..'; give the path it resolves to")));
     }
     if path.contains('\0') {

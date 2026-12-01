@@ -372,21 +372,15 @@ mod tests {
                 bytes[3] %= 40;
                 bytes[4] %= 6;
             }
-            match read_all(&bytes) {
-                Ok(frames) => {
-                    for (_, p) in frames {
-                        assert!(p.len() <= MAX_PAYLOAD);
-                    }
+            if let Ok(frames) = read_all(&bytes) {
+                for (_, p) in frames {
+                    assert!(p.len() <= MAX_PAYLOAD);
                 }
-                Err(_) => {}
             }
             let mut d = Decoder::new();
             d.push(&bytes);
-            loop {
-                match d.next_frame() {
-                    Ok(Some((_, p))) => assert!(p.len() <= MAX_PAYLOAD),
-                    Ok(None) | Err(_) => break,
-                }
+            while let Ok(Some((_, p))) = d.next_frame() {
+                assert!(p.len() <= MAX_PAYLOAD);
             }
         }
     }

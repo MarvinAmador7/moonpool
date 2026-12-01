@@ -329,7 +329,7 @@ pub fn apply(conn: &mut Conn, id: &Value, p: WsParams, t0: f64) -> R<()> {
         }
         entries += 1;
     }
-    drop(archive);
+    let _ = archive; // release the &mut borrow of `input` before draining it
     input.drain()?;
     if entries + skipped_entries != manifest.entries {
         return Err(Fail::bad(format!(
