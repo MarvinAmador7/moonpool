@@ -77,6 +77,19 @@ impl Cgroup {
         let _ = fs::write(self.dir.join("cgroup.kill"), "1");
     }
 
+    /// Caps the cgroup's memory (bytes) and/or the processes it may hold. Set
+    /// before the exec is cloned into it. The `memory` and `pids` controllers
+    /// are turned on in `init`; a write that still fails (an old kernel) loses
+    /// only that limit, as elsewhere here.
+    pub fn set_limits(&self, memory_max_bytes: Option<u64>, pids_max: Option<i64>) {
+        if let Some(bytes) = memory_max_bytes {
+            let _ = fs::write(self.dir.join("memory.max"), bytes.to_string());
+        }
+        if let Some(n) = pids_max {
+            let _ = fs::write(self.dir.join("pids.max"), n.to_string());
+        }
+    }
+
     fn populated(&self) -> bool {
         match fs::read_to_string(self.dir.join("cgroup.events")) {
             Ok(ev) => !ev.lines().any(|l| l == "populated 0"),
@@ -131,5 +144,130 @@ impl Drop for Cgroup {
             self.wait_empty(Duration::from_millis(500));
             let _ = fs::remove_dir(&self.dir);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsRawFd;
+    use std::path::Path;
+
+    const CLONE_INTO_CGROUP: u64 = 0x2_0000_0000;
+
+    /// A cgroup with the `memory` and `pids` controllers, as a child of the
+    /// cgroup2 root, or `None` when this environment can't give us one (not
+    /// root, no cgroup2, or the controllers aren't delegated). The real exec
+    /// cgroups hang off `mp`, which `init` sets up the same way; here we make
+    /// our own so the test needs no booted guest.
+    fn try_cgroup(name: &str) -> Option<Cgroup> {
+        if unsafe { libc::geteuid() } != 0 {
+            return None;
+        }
+        if !Path::new("/sys/fs/cgroup/cgroup.controllers").exists() {
+            return None; // not a cgroup v2 host
+        }
+        // Children of the root can have these controllers only if the root
+        // delegates them; systemd usually has, and this is a no-op if so.
+        let _ = fs::write("/sys/fs/cgroup/cgroup.subtree_control", "+memory +pids");
+        let dir = PathBuf::from(MOUNT).join(name);
+        let _ = fs::remove_dir(&dir);
+        fs::create_dir(&dir).ok()?;
+        let cg = Cgroup { dir };
+        if !cg.dir.join("memory.max").exists() || !cg.dir.join("pids.max").exists() {
+            return None; // controllers not available to us; Drop cleans up
+        }
+        Some(cg)
+    }
+
+    /// Clones `child` straight into the cgroup, as `exec::start` does, and
+    /// returns its pid. `child` runs in the new process and must not return.
+    unsafe fn spawn_into(cg: &Cgroup, child: unsafe fn() -> !) -> libc::pid_t {
+        let fd = cg.fd().expect("cgroup fd");
+        let mut args: libc::clone_args = std::mem::zeroed();
+        args.flags = CLONE_INTO_CGROUP;
+        args.exit_signal = libc::SIGCHLD as u64;
+        args.cgroup = fd.as_raw_fd() as u64;
+        let pid = libc::syscall(libc::SYS_clone3, &args as *const libc::clone_args, std::mem::size_of::<libc::clone_args>());
+        if pid == 0 {
+            child();
+        }
+        pid as libc::pid_t
+    }
+
+    /// Faults far more memory than the cap allows; the cgroup OOM killer
+    /// should take it before it finishes. Only raw syscalls: it is a forked
+    /// copy of a multi-threaded test process.
+    unsafe fn hog_memory() -> ! {
+        let len = 1usize << 30; // 1 GiB
+        let p = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0);
+        if p == libc::MAP_FAILED {
+            libc::_exit(2);
+        }
+        let base = p as *mut u8;
+        let mut off = 0usize;
+        while off < len {
+            *base.add(off) = 1;
+            off += 4096;
+        }
+        libc::_exit(0) // survived: the cap did not bite
+    }
+
+    /// Exits 0 only if a second process is refused (the `pids.max` cap bit).
+    unsafe fn fork_once() -> ! {
+        match libc::fork() {
+            0 => libc::_exit(0),
+            r if r < 0 => {
+                let e = *libc::__errno_location();
+                libc::_exit(if e == libc::EAGAIN { 0 } else { 3 })
+            }
+            r => {
+                let mut s = 0;
+                libc::waitpid(r, &mut s, 0);
+                libc::_exit(1) // the fork was allowed: the cap did not bite
+            }
+        }
+    }
+
+    fn wait(pid: libc::pid_t) -> libc::c_int {
+        let mut status = 0;
+        unsafe { libc::waitpid(pid, &mut status, 0) };
+        status
+    }
+
+    #[test]
+    fn set_limits_writes_the_cgroup_files() {
+        let Some(cg) = try_cgroup("mp-test-write") else { return };
+        cg.set_limits(Some(128 << 20), Some(42));
+        assert_eq!(crate::sys::read_trim(cg.dir.join("memory.max")).as_deref(), Some("134217728"));
+        assert_eq!(crate::sys::read_trim(cg.dir.join("pids.max")).as_deref(), Some("42"));
+        // No limit set: the files keep their "max" default.
+        let Some(none) = try_cgroup("mp-test-none") else { return };
+        none.set_limits(None, None);
+        assert_eq!(crate::sys::read_trim(none.dir.join("memory.max")).as_deref(), Some("max"));
+        assert_eq!(crate::sys::read_trim(none.dir.join("pids.max")).as_deref(), Some("max"));
+    }
+
+    #[test]
+    fn memory_limit_kills_an_exec_that_exceeds_it() {
+        let Some(cg) = try_cgroup("mp-test-mem") else { return };
+        cg.set_limits(Some(64 << 20), None);
+        let _ = fs::write(cg.dir.join("memory.swap.max"), "0"); // no swap to hide behind
+        let pid = unsafe { spawn_into(&cg, hog_memory) };
+        assert!(pid > 0, "clone3 failed: {}", std::io::Error::last_os_error());
+        let status = wait(pid);
+        assert!(libc::WIFSIGNALED(status), "the hog was not killed (status {status:#x})");
+        assert_eq!(libc::WTERMSIG(status), libc::SIGKILL);
+    }
+
+    #[test]
+    fn pids_limit_caps_process_creation() {
+        let Some(cg) = try_cgroup("mp-test-pids") else { return };
+        cg.set_limits(None, Some(1)); // the exec itself is the one allowed pid
+        let pid = unsafe { spawn_into(&cg, fork_once) };
+        assert!(pid > 0, "clone3 failed: {}", std::io::Error::last_os_error());
+        let status = wait(pid);
+        assert!(libc::WIFEXITED(status), "process was signalled (status {status:#x})");
+        assert_eq!(libc::WEXITSTATUS(status), 0, "a second process was not refused");
     }
 }

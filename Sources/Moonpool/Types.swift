@@ -79,10 +79,15 @@ public struct ExecOptions: Sendable {
   public var workspace: String?
   public var branch: TxRef?
   public var killGroup = true
+  /// Cap the exec's cgroup memory, in MiB. `nil`: no limit. Exceeding it kills the exec (OOM).
+  public var memoryMb: UInt64?
+  /// Cap how many processes the exec's cgroup may hold. `nil`: no limit. A fork past it fails.
+  public var maxPids: Int?
 
   public init(
     env: [String: String] = [:], cwd: String? = nil, user: String? = nil, tty: TTY? = nil, stdin: Bool = false,
-    timeout: Duration? = nil, outputCap: Int? = nil, workspace: String? = nil, branch: TxRef? = nil
+    timeout: Duration? = nil, outputCap: Int? = nil, workspace: String? = nil, branch: TxRef? = nil,
+    memoryMb: UInt64? = nil, maxPids: Int? = nil
   ) {
     self.env = env
     self.cwd = cwd
@@ -93,12 +98,15 @@ public struct ExecOptions: Sendable {
     self.outputCap = outputCap
     self.workspace = workspace
     self.branch = branch
+    self.memoryMb = memoryMb
+    self.maxPids = maxPids
   }
 
   func request(argv: [String]) -> ExecRequest {
     ExecRequest(
       argv: argv, env: env.isEmpty ? nil : env, cwd: cwd, user: user, tty: tty, stdin: stdin,
-      timeoutMs: timeout.map { Int($0 / .milliseconds(1)) }, outputCapBytes: outputCap, ws: workspace, branch: branch)
+      timeoutMs: timeout.map { Int($0 / .milliseconds(1)) }, outputCapBytes: outputCap, ws: workspace, branch: branch,
+      memoryMb: memoryMb, maxPids: maxPids)
   }
 }
 

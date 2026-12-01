@@ -22,7 +22,7 @@ let usage = """
     vm list [--label K=V]...
     vm boot|park|wake|pause|resume|destroy|stats|ping VM
     vm exec VM [--cwd DIR] [--env K=V]... [--user U] [--timeout MS] [--cap BYTES] [--stdin]
-               [--ws WS] [--branch B] [--keep-output] [--json] -- ARGV...
+               [--ws WS] [--branch B] [--mem-limit MIB] [--max-pids N] [--keep-output] [--json] -- ARGV...
     vm fork VM [--count N]
     vm checkpoint VM NAME | vm rollback VM NAME | vm ttl VM SECONDS
     vm copy-in VM LOCAL GUEST [--mode OCTAL] | vm copy-out VM GUEST LOCAL
@@ -184,7 +184,8 @@ func runExec(_ arguments: Arguments) throws -> Never {
   let request = ExecRequest(
     argv: arguments.rest, env: env.isEmpty ? nil : env, cwd: arguments.one("cwd"), user: arguments.one("user"),
     stdin: arguments.flags.contains("stdin") ? true : nil, timeoutMs: arguments.int("timeout").map(Int.init),
-    outputCapBytes: arguments.int("cap").map(Int.init), ws: arguments.one("ws"), branch: arguments.one("branch").map { TxRef(parsing: $0) })
+    outputCapBytes: arguments.int("cap").map(Int.init), ws: arguments.one("ws"), branch: arguments.one("branch").map { TxRef(parsing: $0) },
+    memoryMb: arguments.int("mem-limit").map(UInt64.init), maxPids: arguments.int("max-pids").map(Int.init))
   let exec = try client.exec(vm: vm, request, keepOutput: arguments.flags.contains("keep-output"))
   if arguments.flags.contains("stdin") {
     // Forward this process's stdin until it ends, then close the guest process's stdin.

@@ -242,10 +242,15 @@ public struct ExecRequest: Codable, Sendable, Equatable {
   /// A workspace id from `ws.open`, to run inside it.
   public var ws: String?
   public var branch: TxRef?
+  /// Cap the exec's cgroup memory, in MiB. Absent: no limit. Exceeding it kills the exec (OOM).
+  public var memoryMb: UInt64?
+  /// Cap how many processes the exec's cgroup may hold. Absent: no limit. A fork past it fails.
+  public var maxPids: Int?
 
   public init(
     argv: [String], env: [String: String]? = nil, cwd: String? = nil, user: String? = nil, tty: TTY? = nil,
-    stdin: Bool? = nil, timeoutMs: Int? = nil, outputCapBytes: Int? = nil, ws: String? = nil, branch: TxRef? = nil
+    stdin: Bool? = nil, timeoutMs: Int? = nil, outputCapBytes: Int? = nil, ws: String? = nil, branch: TxRef? = nil,
+    memoryMb: UInt64? = nil, maxPids: Int? = nil
   ) {
     self.argv = argv
     self.env = env
@@ -257,6 +262,8 @@ public struct ExecRequest: Codable, Sendable, Equatable {
     self.outputCapBytes = outputCapBytes
     self.ws = ws
     self.branch = branch
+    self.memoryMb = memoryMb
+    self.maxPids = maxPids
   }
 }
 

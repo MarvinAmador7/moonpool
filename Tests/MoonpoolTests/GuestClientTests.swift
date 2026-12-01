@@ -82,6 +82,16 @@ func expectError(_ code: ErrorCode, _ body: () async throws -> Void, sourceLocat
     #expect(String(decoding: done.stdout, as: UTF8.self) == "/work/repo")
   }
 
+  @Test func `the memory and pid limits reach the agent in the exec request`() async throws {
+    _ = try await drain(try await agent.exec(ExecRequest(argv: ["true"], memoryMb: 256, maxPids: 64)))
+    // Absent limits stay absent: today's behaviour is no cap.
+    _ = try await drain(try await agent.exec(ExecRequest(argv: ["true"])))
+    let execs = fake.state.withLock { $0.execs }
+    #expect(execs.count == 2)
+    #expect(execs[0].memoryMb == 256 && execs[0].maxPids == 64)
+    #expect(execs[1].memoryMb == nil && execs[1].maxPids == nil)
+  }
+
   @Test func `stdin reaches the process and an empty frame closes it`() async throws {
     let session = try await agent.exec(ExecRequest(argv: ["cat"], stdin: true))
     let payload = Data((0..<(3 << 20)).map { UInt8(truncatingIfNeeded: $0) })  // three frames' worth

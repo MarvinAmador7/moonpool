@@ -42,7 +42,7 @@ Requests are `{id, method, params}`; answers are `{id, result}` or `{id, error: 
 | `fs.freeze`, `fs.thaw` | Freeze stops every exec (cgroup freezer), syncs and freezes the rootfs. Until `fs.thaw` or `handshake`, everything but `hello`, `ping`, `stats`, `handshake`, `fs.thaw` and `shutdown` fails with `unavailable` |
 | `handshake {generation, fork, entropy, wallClock, identity: {hostname, machineId}}` | Reseeds the kernel generator (`RNDADDENTROPY`, `RNDRESEEDCRNG`), sets the clock, thaws, sets hostname, `/etc/machine-id` and a new `boot_id`. `entropy` is base64; `wallClock` is milliseconds since the epoch |
 | `shutdown` | Answers, kills every exec, syncs, freezes the rootfs (which leaves the image clean) and powers off |
-| `exec.start {argv, env, cwd, user, tty, stdin, timeoutMs, outputCapBytes, ws, branch}` | `{pid}`, then type-2 and type-3 frames, then `{event: "exit", code, signal, timedOut, bytes, truncated, cost, changed}`. On the same connection: type-1 frames (an empty one closes stdin), `exec.signal {signal}`, `exec.resize {cols, rows}` |
+| `exec.start {argv, env, cwd, user, tty, stdin, timeoutMs, outputCapBytes, ws, branch, memoryMb, maxPids}` | `{pid}`, then type-2 and type-3 frames, then `{event: "exit", code, signal, timedOut, bytes, truncated, cost, changed}`. On the same connection: type-1 frames (an empty one closes stdin), `exec.signal {signal}`, `exec.resize {cols, rows}`. `memoryMb` caps the exec's cgroup `memory.max` and `maxPids` its `pids.max`; absent means no limit, as before |
 | `copy.in {path, mode, size, uid, gid}` + type-4 frames | `{bytes}`. Missing parent directories are made. The file and they take the owner of the directory they land in unless `uid`/`gid` say otherwise. The file appears under its name only when complete |
 | `copy.out {path}` | `{size, mode}`, type-4 frames, `{event: "end", bytes}`. Regular files only |
 | `ws.*` | Below |
@@ -113,6 +113,6 @@ that was open does not (its vsock end is reset), and the client opens a new one.
 
 - §4.4 steps 4 and 5: restore hooks (`/etc/moonpool/restore.d`) and notifying processes of a new generation.
 - `vm.output` paging: the agent streams output and counts it; keeping the full streams is the helper's job.
-- Limits: there are no per-exec memory or pid limits, and `ws.branch`'s `cpusEach` is not implemented.
+- Limits: `ws.branch`'s `cpusEach` is not implemented.
 - Flattening on commit moves files with `rename`; a commit of a very large transaction is O(entries) and holds every exec frozen for that long.
 - Paths that are not UTF-8 are reported lossily in JSON (`diff`, manifests) and would not round-trip through `export`/`apply`.

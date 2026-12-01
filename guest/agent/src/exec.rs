@@ -403,6 +403,9 @@ pub fn start(conn: &mut Conn, id: &Value, p: ExecStart, t0: f64) -> R<()> {
 
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let cg = Arc::new(Cgroup::create(&format!("x{seq}")).map_err(|e| Fail::new("io", format!("cannot create a cgroup: {e}")))?);
+    // Cap this exec's memory and process count before anything is cloned into
+    // the cgroup, so the limits hold for the very first process.
+    cg.set_limits(p.memory_mb.map(|mb| mb.saturating_mul(1024 * 1024)), p.max_pids);
     let cg_fd = cg.fd()?;
 
     let setup = Setup {

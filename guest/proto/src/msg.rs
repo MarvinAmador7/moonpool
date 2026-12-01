@@ -164,6 +164,10 @@ pub struct ExecStart {
     pub output_cap_bytes: Option<u64>,
     pub ws: Option<String>,
     pub branch: Option<TxRef>,
+    /// Cap the exec's cgroup memory, in MiB. Absent: no limit. Written to `memory.max`.
+    pub memory_mb: Option<u64>,
+    /// Cap the processes the exec's cgroup may hold. Absent: no limit. Written to `pids.max`.
+    pub max_pids: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
