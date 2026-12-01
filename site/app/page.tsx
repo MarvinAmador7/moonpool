@@ -5,95 +5,50 @@ export default function Home() {
   return (
     <main>
       <section className={styles.hero} aria-labelledby="title">
-        <HeroScene intro={<HeroIntro />} features={<HeroFeatures />} />
+        <div className={`${styles.stage} ${styles.wrap}`}>
+          <div className={styles.intro}>
+            <p className={styles.wordmark}>Moonpool</p>
+            <h1 id="title">
+              Isolated Linux VMs <span>for macOS.</span>
+            </h1>
+            <p className={styles.lead}>
+              Give each coding agent its own micro-VM on Apple Silicon. Network
+              access and API credentials stay under your Mac’s control.
+            </p>
+            <a
+              className={styles.github}
+              href="https://github.com/MarvinAmador7/moonpool"
+            >
+              View on GitHub
+            </a>
+          </div>
+          <HeroScene />
+        </div>
+        <dl className={`${styles.features} ${styles.wrap}`}>
+          <div>
+            <dt>Hardware-backed isolation</dt>
+            <dd>
+              Apple’s Virtualization.framework runs each guest with its own
+              Linux kernel, without host directory shares or a guest network
+              card.
+            </dd>
+          </div>
+          <div>
+            <dt>Host-controlled networking</dt>
+            <dd>
+              The macOS broker allows only configured destinations and adds API
+              credentials on the host.
+            </dd>
+          </div>
+          <div>
+            <dt>Reversible workspaces</dt>
+            <dd>
+              Btrfs snapshots let agents checkpoint, branch, inspect diffs, and
+              roll back changes inside the VM.
+            </dd>
+          </div>
+        </dl>
       </section>
     </main>
-  );
-}
-
-function HeroIntro() {
-  return (
-    <div className={styles.intro}>
-      <h1 id="title">Moonpool</h1>
-      <p className={styles.tagline}>
-        Give every coding agent its own Linux&nbsp;VM. <span>On your Mac.</span>
-      </p>
-      <p className={styles.lead}>
-        Built for Apple Silicon on Apple’s Virtualization.framework.
-      </p>
-      <a
-        className={`${styles.github} ${styles.label}`}
-        href="https://github.com/MarvinAmador7/moonpool"
-      >
-        View on GitHub <span aria-hidden="true">↗</span>
-      </a>
-    </div>
-  );
-}
-
-function HeroFeatures() {
-  return (
-    <dl className={styles.featureLabels}>
-      <div>
-        <dt className={styles.label}>
-          <svg
-            className={styles.featureIcon}
-            viewBox="0 0 54 40"
-            aria-hidden="true"
-            focusable="false"
-          >
-            <path className={styles.dim} d="m3 20 16 7 16-7M3 26l16 7 16-7" />
-            <path d="m3 14 16-7 16 7-16 7z" />
-            <path
-              className={styles.accent}
-              d="M28 29h13a7 7 0 0 0 0-14h-3m4-4-4 4 4 4"
-            />
-          </svg>
-          Undo for agents
-        </dt>
-        <dd>
-          Checkpoint the workspace. Branch in place. Roll back or export a
-          patch.
-        </dd>
-      </div>
-      <div>
-        <dt className={styles.label}>
-          <svg
-            className={styles.featureIcon}
-            viewBox="0 0 54 40"
-            aria-hidden="true"
-            focusable="false"
-          >
-            <path
-              className={styles.dim}
-              d="M6 11 16 6l10 5v18l-10 5-10-5zM6 11l10 5 10-5m-10 5v18"
-            />
-            <path d="M30 5v30" strokeDasharray="2 4" />
-            <circle className={styles.accent} cx="44" cy="13" r="6" />
-            <path className={styles.accent} d="M44 19v14h-4m4-5h-4" />
-          </svg>
-          Keys stay on the host
-        </dt>
-        <dd>No guest network card. The host broker adds credentials.</dd>
-      </div>
-      <div>
-        <dt className={styles.label}>
-          <svg
-            className={styles.featureIcon}
-            viewBox="0 0 54 40"
-            aria-hidden="true"
-            focusable="false"
-          >
-            <path className={styles.dim} d="M5 29v6h44v-6M9 29h36" />
-            <path d="m14 10 13-5 13 5v9l-13 5-13-5zM14 10l13 5 13-5m-13 5v9" />
-            <path className={styles.accent} d="M27 22v9m-3-3 3 3 3-3" />
-          </svg>
-          Park idle agents
-        </dt>
-        <dd>
-          Save idle VMs to disk, free their RAM, and resume where they left off.
-        </dd>
-      </div>
-    </dl>
   );
 }
