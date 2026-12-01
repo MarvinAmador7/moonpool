@@ -35,13 +35,20 @@ fn ioctl(fd: RawFd, req: libc::c_ulong, arg: *mut libc::c_void) -> io::Result<()
 }
 
 pub fn open_dir(path: &Path) -> io::Result<OwnedFd> {
-    sys::openat(libc::AT_FDCWD, &sys::cpath(path)?, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW, 0)
+    sys::openat(
+        libc::AT_FDCWD,
+        &sys::cpath(path)?,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+        0,
+    )
 }
 
 fn name_bytes(name: &str, max: usize) -> io::Result<&[u8]> {
     let b = name.as_bytes();
     if b.is_empty() || b.len() >= max || b.contains(&b'/') || b.contains(&0) {
-        return Err(io::Error::other(format!("'{name}' is not a subvolume name")));
+        return Err(io::Error::other(format!(
+            "'{name}' is not a subvolume name"
+        )));
     }
     Ok(b)
 }
@@ -120,7 +127,11 @@ pub struct Touched {
 ///
 /// `limit` bounds the work: once more inodes than that are found the search
 /// stops and the answer is `None`.
-pub fn touched_since(fd: RawFd, since: u64, limit: usize) -> io::Result<Option<HashMap<u64, Touched>>> {
+pub fn touched_since(
+    fd: RawFd,
+    since: u64,
+    limit: usize,
+) -> io::Result<Option<HashMap<u64, Touched>>> {
     const BUF: usize = 1 << 20;
     const HEAD: usize = 112; // struct btrfs_ioctl_search_key (104) + __u64 buf_size
     let mut out: HashMap<u64, Touched> = HashMap::new();
@@ -155,7 +166,8 @@ pub fn touched_since(fd: RawFd, since: u64, limit: usize) -> io::Result<Option<H
             let t = u32::from_le_bytes(args[at + 24..at + 28].try_into().unwrap());
             let len = u32::from_le_bytes(args[at + 28..at + 32].try_into().unwrap()) as usize;
             let item = at + 32;
-            let field = |o: usize| u64::from_le_bytes(args[item + o..item + o + 8].try_into().unwrap());
+            let field =
+                |o: usize| u64::from_le_bytes(args[item + o..item + o + 8].try_into().unwrap());
             if t == INODE_ITEM && len >= 16 && field(8) > since {
                 // struct btrfs_inode_item: generation, transid, ...
                 out.insert(o, Touched { new_data: false });
@@ -223,8 +235,13 @@ pub fn paths_of(fd: RawFd, ino: u64) -> Vec<PathBuf> {
             if start >= size {
                 continue;
             }
-            let end = bytes[start..].iter().position(|b| *b == 0).map_or(size, |n| start + n);
-            out.push(PathBuf::from(OsString::from_vec(bytes[start..end].to_vec())));
+            let end = bytes[start..]
+                .iter()
+                .position(|b| *b == 0)
+                .map_or(size, |n| start + n);
+            out.push(PathBuf::from(OsString::from_vec(
+                bytes[start..end].to_vec(),
+            )));
         }
         return out;
     }

@@ -67,7 +67,10 @@ impl fmt::Display for FrameError {
             FrameError::UnknownType(t) => write!(f, "unknown frame type {t}"),
             FrameError::Truncated => write!(f, "stream ended inside a frame"),
             FrameError::TooLarge(n) => {
-                write!(f, "payload of {n} bytes is over the {MAX_PAYLOAD} byte limit")
+                write!(
+                    f,
+                    "payload of {n} bytes is over the {MAX_PAYLOAD} byte limit"
+                )
             }
         }
     }
@@ -278,14 +281,22 @@ mod tests {
     fn oversized_length_is_rejected_before_any_payload_is_read() {
         let mut wire = ((MAX_FRAME_LEN as u32) + 1).to_be_bytes().to_vec();
         wire.push(0);
-        assert!(matches!(read_all(&wire), Err(FrameError::BadLength(n)) if n as usize == MAX_FRAME_LEN + 1));
+        assert!(
+            matches!(read_all(&wire), Err(FrameError::BadLength(n)) if n as usize == MAX_FRAME_LEN + 1)
+        );
         let wire = [0xff, 0xff, 0xff, 0xff, 0];
-        assert!(matches!(read_all(&wire), Err(FrameError::BadLength(u32::MAX))));
+        assert!(matches!(
+            read_all(&wire),
+            Err(FrameError::BadLength(u32::MAX))
+        ));
     }
 
     #[test]
     fn zero_length_is_rejected() {
-        assert!(matches!(read_all(&[0, 0, 0, 0, 0]), Err(FrameError::BadLength(0))));
+        assert!(matches!(
+            read_all(&[0, 0, 0, 0, 0]),
+            Err(FrameError::BadLength(0))
+        ));
     }
 
     #[test]
@@ -316,7 +327,10 @@ mod tests {
         let wire = [0x00, 0x10, 0x00, 0x00, 4]; // 1 MiB announced, nothing sent
         let mut c = Cursor::new(&wire[..]);
         let mut p = Vec::new();
-        assert!(matches!(read_frame(&mut c, &mut p), Err(FrameError::Truncated)));
+        assert!(matches!(
+            read_frame(&mut c, &mut p),
+            Err(FrameError::Truncated)
+        ));
         assert!(p.capacity() < 4096);
     }
 

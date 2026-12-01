@@ -29,7 +29,10 @@ use std::path::PathBuf;
 /// stream in type-4 frames, then `{event: "end", bytes}`.
 pub fn export(conn: &mut Conn, id: &Value, p: WsParams, t0: f64) -> R<()> {
     let (base, entries) = ws::export_entries(&p)?;
-    let mut manifest = Manifest { base, ..Manifest::default() };
+    let mut manifest = Manifest {
+        base,
+        ..Manifest::default()
+    };
     let mut skipped = 0u64;
     let mut members = Vec::new();
     for e in entries {
@@ -38,7 +41,10 @@ pub fn export(conn: &mut Conn, id: &Value, p: WsParams, t0: f64) -> R<()> {
             // not UTF-8, so a non-UTF-8 deletion round-trips through apply.
             let (disp, raw) = diff::path_repr(&e.path);
             if let Some(b64) = raw {
-                manifest.deleted_bytes.push(RawPath { index: manifest.deleted.len() as u64, path_bytes: b64 });
+                manifest.deleted_bytes.push(RawPath {
+                    index: manifest.deleted.len() as u64,
+                    path_bytes: b64,
+                });
             }
             manifest.deleted.push(disp);
             continue;
@@ -81,7 +87,8 @@ pub fn export(conn: &mut Conn, id: &Value, p: WsParams, t0: f64) -> R<()> {
         drop(tar);
         out.finish()
     })();
-    let mut end = json!({ "event": "end", "bytes": out.total, "ms": sys::round3(sys::mono_ms() - t0) });
+    let mut end =
+        json!({ "event": "end", "bytes": out.total, "ms": sys::round3(sys::mono_ms() - t0) });
     if let Err(e) = res {
         end["error"] = json!({ "code": "io", "message": format!("export stopped: {e}") });
     }
@@ -94,7 +101,10 @@ pub fn export(conn: &mut Conn, id: &Value, p: WsParams, t0: f64) -> R<()> {
 /// absolute path, no `..`, no NUL.
 fn rel_parts(raw: &[u8]) -> R<Vec<Vec<u8>>> {
     if raw.first() == Some(&b'/') {
-        return Err(Fail::bad(format!("patch entry '{}' is an absolute path", String::from_utf8_lossy(raw))));
+        return Err(Fail::bad(format!(
+            "patch entry '{}' is an absolute path",
+            String::from_utf8_lossy(raw)
+        )));
     }
     if raw.contains(&0) {
         return Err(Fail::bad("path contains a NUL byte"));
@@ -134,10 +144,24 @@ fn join_dirs(dirs: &[Vec<u8>]) -> Vec<u8> {
 /// inheriting its parent's owner), as `files::ensure_dir` does but for raw
 /// byte components, so a directory whose name is not UTF-8 still works.
 fn ensure_dir_bytes(root: RawFd, dirs: &[Vec<u8>]) -> io::Result<OwnedFd> {
-    let mut cur = sys::openat2(root, c".", libc::O_PATH | libc::O_DIRECTORY, 0, sys::RESOLVE_IN_ROOT)?;
+    let mut cur = sys::openat2(
+        root,
+        c".",
+        libc::O_PATH | libc::O_DIRECTORY,
+        0,
+        sys::RESOLVE_IN_ROOT,
+    )?;
     for part in dirs {
         let name = sys::cstr(part.as_slice())?;
-        let open = |dir: RawFd| sys::openat2(dir, &name, libc::O_PATH | libc::O_DIRECTORY, 0, sys::RESOLVE_IN_ROOT);
+        let open = |dir: RawFd| {
+            sys::openat2(
+                dir,
+                &name,
+                libc::O_PATH | libc::O_DIRECTORY,
+                0,
+                sys::RESOLVE_IN_ROOT,
+            )
+        };
         cur = match open(cur.as_raw_fd()) {
             Ok(fd) => fd,
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
@@ -149,7 +173,13 @@ fn ensure_dir_bytes(root: RawFd, dirs: &[Vec<u8>]) -> io::Result<OwnedFd> {
                     }
                 } else {
                     unsafe {
-                        libc::fchownat(cur.as_raw_fd(), name.as_ptr(), owner.st_uid, owner.st_gid, libc::AT_SYMLINK_NOFOLLOW)
+                        libc::fchownat(
+                            cur.as_raw_fd(),
+                            name.as_ptr(),
+                            owner.st_uid,
+                            owner.st_gid,
+                            libc::AT_SYMLINK_NOFOLLOW,
+                        )
                     };
                 }
                 open(cur.as_raw_fd())?
@@ -164,7 +194,9 @@ fn ensure_dir_bytes(root: RawFd, dirs: &[Vec<u8>]) -> io::Result<OwnedFd> {
 /// symlinks.
 fn remove_at(dir: RawFd, name: &[u8]) -> io::Result<bool> {
     let c = sys::cstr(name)?;
-    let Ok(st) = sys::fstatat(dir, &c) else { return Ok(false) };
+    let Ok(st) = sys::fstatat(dir, &c) else {
+        return Ok(false);
+    };
     if sys::is_dir(&st) {
         let mut p = PathBuf::from(format!("/proc/self/fd/{dir}"));
         p.push(OsStr::from_bytes(name));
@@ -176,7 +208,10 @@ fn remove_at(dir: RawFd, name: &[u8]) -> io::Result<bool> {
 }
 
 fn set_times(fd: RawFd, name: Option<&std::ffi::CStr>, mtime: u64) {
-    let t = libc::timespec { tv_sec: mtime as _, tv_nsec: 0 };
+    let t = libc::timespec {
+        tv_sec: mtime as _,
+        tv_nsec: 0,
+    };
     let times = [t, t];
     unsafe {
         match name {
@@ -190,23 +225,32 @@ fn set_times(fd: RawFd, name: Option<&std::ffi::CStr>, mtime: u64) {
 /// in type-4 frames, ended by an empty one → `{entries, deleted, bytes}`.
 pub fn apply(conn: &mut Conn, id: &Value, p: WsParams, t0: f64) -> R<()> {
     let (base, target) = ws::apply_target(&p)?;
-    let root = sys::openat(libc::AT_FDCWD, &sys::cstr(&target)?, libc::O_PATH | libc::O_DIRECTORY, 0)?;
+    let root = sys::openat(
+        libc::AT_FDCWD,
+        &sys::cstr(&target)?,
+        libc::O_PATH | libc::O_DIRECTORY,
+        0,
+    )?;
     let root = root.as_raw_fd();
     let mut input = DataReader::new(conn, None);
 
     let mut magic = [0u8; 12];
-    input.read_exact(&mut magic).map_err(|e| Fail::bad(format!("the patch stream is too short: {e}")))?;
+    input
+        .read_exact(&mut magic)
+        .map_err(|e| Fail::bad(format!("the patch stream is too short: {e}")))?;
     if &magic[..8] != PATCH_MAGIC {
         return Err(Fail::bad("this is not a Moonpool patch (it does not start with MPPATCH1); send the bytes ws.export produced, unchanged"));
     }
     let len = u32::from_be_bytes([magic[8], magic[9], magic[10], magic[11]]) as u64;
     if len > 256 << 20 {
-        return Err(Fail::bad(format!("the patch manifest claims {len} bytes; the stream is damaged")));
+        return Err(Fail::bad(format!(
+            "the patch manifest claims {len} bytes; the stream is damaged"
+        )));
     }
     let mut head = Vec::new();
     (&mut input).take(len).read_to_end(&mut head)?;
-    let manifest: Manifest =
-        serde_json::from_slice(&head).map_err(|e| Fail::bad(format!("the patch manifest is not valid JSON: {e}")))?;
+    let manifest: Manifest = serde_json::from_slice(&head)
+        .map_err(|e| Fail::bad(format!("the patch manifest is not valid JSON: {e}")))?;
     if manifest.base != base && p.force != Some(true) {
         return Err(Fail::state(format!(
             "this patch was made against base '{}' and this workspace's base is '{}'. Apply it to a workspace opened on the same base, or pass force: true to apply it anyway",
@@ -224,7 +268,9 @@ pub fn apply(conn: &mut Conn, id: &Value, p: WsParams, t0: f64) -> R<()> {
         .filter(|parts| !parts.is_empty())
         .collect();
     let is_protected = |parts: &[Vec<u8>]| -> bool {
-        protected.iter().any(|pre| parts.len() >= pre.len() && parts[..pre.len()] == pre[..])
+        protected
+            .iter()
+            .any(|pre| parts.len() >= pre.len() && parts[..pre.len()] == pre[..])
     };
     let mut protected_skipped = 0u64;
 
@@ -238,13 +284,18 @@ pub fn apply(conn: &mut Conn, id: &Value, p: WsParams, t0: f64) -> R<()> {
 
     let mut deleted = 0u64;
     for (i, path) in manifest.deleted.iter().enumerate() {
-        let raw = deleted_raw.get(&i).cloned().unwrap_or_else(|| path.clone().into_bytes());
+        let raw = deleted_raw
+            .get(&i)
+            .cloned()
+            .unwrap_or_else(|| path.clone().into_bytes());
         let parts = rel_parts(&raw)?;
         if is_protected(&parts) {
             protected_skipped += 1;
             continue;
         }
-        let Some((name, dirs)) = parts.split_last() else { continue };
+        let Some((name, dirs)) = parts.split_last() else {
+            continue;
+        };
         let dir = match sys::openat2(
             root,
             &sys::cstr(join_dirs(dirs))?,
@@ -275,7 +326,9 @@ pub fn apply(conn: &mut Conn, id: &Value, p: WsParams, t0: f64) -> R<()> {
             skipped_entries += 1;
             continue;
         }
-        let Some((name, dirs)) = parts.split_last() else { continue };
+        let Some((name, dirs)) = parts.split_last() else {
+            continue;
+        };
         let dir = ensure_dir_bytes(root, dirs)?;
         let dfd = dir.as_raw_fd();
         let name_c = sys::cstr(name.as_slice())?;
@@ -301,7 +354,9 @@ pub fn apply(conn: &mut Conn, id: &Value, p: WsParams, t0: f64) -> R<()> {
             }
             set_times(dfd, Some(&name_c), mtime);
         } else if kind.is_symlink() {
-            let Some(link) = entry.link_name()? else { continue };
+            let Some(link) = entry.link_name()? else {
+                continue;
+            };
             let link_c = sys::cpath(&link)?;
             remove_at(dfd, name)?;
             if unsafe { libc::symlinkat(link_c.as_ptr(), dfd, name_c.as_ptr()) } < 0 {
@@ -312,7 +367,12 @@ pub fn apply(conn: &mut Conn, id: &Value, p: WsParams, t0: f64) -> R<()> {
         } else if kind.is_file() || kind.is_gnu_sparse() {
             // A sparse member reads back as its full contents, holes as zeros.
             remove_at(dfd, name)?;
-            let fd = sys::openat(dfd, &name_c, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW, 0o600)?;
+            let fd = sys::openat(
+                dfd,
+                &name_c,
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
+                0o600,
+            )?;
             let mut f = File::from(fd);
             bytes += io::copy(&mut entry, &mut f)?;
             unsafe {
@@ -355,13 +415,22 @@ mod tests {
 
     #[test]
     fn rel_parts_splits_raw_bytes_and_rejects() {
-        assert_eq!(rel_parts(b"a/b/c").unwrap(), vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]);
-        assert_eq!(rel_parts(b"a//./b").unwrap(), vec![b"a".to_vec(), b"b".to_vec()]);
+        assert_eq!(
+            rel_parts(b"a/b/c").unwrap(),
+            vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]
+        );
+        assert_eq!(
+            rel_parts(b"a//./b").unwrap(),
+            vec![b"a".to_vec(), b"b".to_vec()]
+        );
         assert!(rel_parts(b"/abs").is_err());
         assert!(rel_parts(b"a/../b").is_err());
         assert!(rel_parts(b"a\0b").is_err());
         // Non-UTF-8 components survive byte for byte.
-        assert_eq!(rel_parts(BAD).unwrap(), vec![b"d\xffir".to_vec(), b"fi\xffle.txt".to_vec()]);
+        assert_eq!(
+            rel_parts(BAD).unwrap(),
+            vec![b"d\xffir".to_vec(), b"fi\xffle.txt".to_vec()]
+        );
     }
 
     #[test]
@@ -369,7 +438,10 @@ mod tests {
         // What ws.export writes for a non-UTF-8 deletion, read back as apply does.
         let (disp, raw) = diff::path_repr(&PathBuf::from(OsStr::from_bytes(BAD)));
         assert!(disp.contains('\u{fffd}'));
-        let rp = RawPath { index: 0, path_bytes: raw.unwrap() };
+        let rp = RawPath {
+            index: 0,
+            path_bytes: raw.unwrap(),
+        };
         assert_eq!(sys::base64_decode(&rp.path_bytes).unwrap(), BAD);
     }
 
@@ -397,7 +469,8 @@ mod tests {
         let out = dir.join("out");
         std::fs::create_dir_all(&out).unwrap();
         let out_c = sys::cpath(&out).unwrap();
-        let root = sys::openat(libc::AT_FDCWD, &out_c, libc::O_PATH | libc::O_DIRECTORY, 0).unwrap();
+        let root =
+            sys::openat(libc::AT_FDCWD, &out_c, libc::O_PATH | libc::O_DIRECTORY, 0).unwrap();
         let root = root.as_raw_fd();
 
         let mut archive = tar::Archive::new(&buf[..]);
@@ -414,7 +487,9 @@ mod tests {
             io::copy(&mut entry, &mut f).unwrap();
         }
 
-        let written = out.join(OsStr::from_bytes(b"d\xffir")).join(OsStr::from_bytes(b"fi\xffle.txt"));
+        let written = out
+            .join(OsStr::from_bytes(b"d\xffir"))
+            .join(OsStr::from_bytes(b"fi\xffle.txt"));
         assert_eq!(std::fs::read(&written).unwrap(), b"hello");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -130,7 +130,14 @@ unsafe fn child(s: &Setup) -> ! {
 
     // Copies of the agent's shared mounts start as their peers. Make them
     // slaves: head switches arrive here, nothing done here leaves.
-    if libc::mount(std::ptr::null(), c"/".as_ptr(), std::ptr::null(), libc::MS_REC | libc::MS_SLAVE, std::ptr::null()) < 0 {
+    if libc::mount(
+        std::ptr::null(),
+        c"/".as_ptr(),
+        std::ptr::null(),
+        libc::MS_REC | libc::MS_SLAVE,
+        std::ptr::null(),
+    ) < 0
+    {
         die(s, Stage::Mounts);
     }
     if let Some((src, at)) = &s.branch {
@@ -138,30 +145,68 @@ unsafe fn child(s: &Setup) -> ! {
         // branch there, cut off from the agent's later mounts and unmounts.
         libc::umount2(at.as_ptr(), libc::MNT_DETACH);
         libc::umount2(at.as_ptr(), libc::MNT_DETACH);
-        if libc::mount(src.as_ptr(), at.as_ptr(), std::ptr::null(), libc::MS_BIND, std::ptr::null()) < 0
-            || libc::mount(std::ptr::null(), at.as_ptr(), std::ptr::null(), libc::MS_PRIVATE, std::ptr::null()) < 0
+        if libc::mount(
+            src.as_ptr(),
+            at.as_ptr(),
+            std::ptr::null(),
+            libc::MS_BIND,
+            std::ptr::null(),
+        ) < 0
+            || libc::mount(
+                std::ptr::null(),
+                at.as_ptr(),
+                std::ptr::null(),
+                libc::MS_PRIVATE,
+                std::ptr::null(),
+            ) < 0
         {
             die(s, Stage::Branch);
         }
     }
     let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
-    if libc::mount(c"proc".as_ptr(), s.proc_at.as_ptr(), c"proc".as_ptr(), flags, std::ptr::null()) < 0 {
+    if libc::mount(
+        c"proc".as_ptr(),
+        s.proc_at.as_ptr(),
+        c"proc".as_ptr(),
+        flags,
+        std::ptr::null(),
+    ) < 0
+    {
         die(s, Stage::Proc);
     }
     if let Some((src, at)) = &s.boot_id {
-        libc::mount(src.as_ptr(), at.as_ptr(), std::ptr::null(), libc::MS_BIND, std::ptr::null());
+        libc::mount(
+            src.as_ptr(),
+            at.as_ptr(),
+            std::ptr::null(),
+            libc::MS_BIND,
+            std::ptr::null(),
+        );
     }
     // The agent's root is the initramfs, which pivot_root refuses; moving
     // the rootfs over `/` and chrooting into it is what switch_root does.
     if libc::chdir(s.root.as_ptr()) < 0
-        || libc::mount(c".".as_ptr(), c"/".as_ptr(), std::ptr::null(), libc::MS_MOVE, std::ptr::null()) < 0
+        || libc::mount(
+            c".".as_ptr(),
+            c"/".as_ptr(),
+            std::ptr::null(),
+            libc::MS_MOVE,
+            std::ptr::null(),
+        ) < 0
         || libc::chroot(c".".as_ptr()) < 0
         || libc::chdir(c"/".as_ptr()) < 0
     {
         die(s, Stage::EnterRoot);
     }
 
-    let pid = libc::syscall(libc::SYS_clone, libc::SIGCHLD as libc::c_ulong, 0usize, 0usize, 0usize, 0usize) as libc::pid_t;
+    let pid = libc::syscall(
+        libc::SYS_clone,
+        libc::SIGCHLD as libc::c_ulong,
+        0usize,
+        0usize,
+        0usize,
+        0usize,
+    ) as libc::pid_t;
     if pid < 0 {
         die(s, Stage::Fork);
     }
@@ -211,7 +256,12 @@ unsafe fn payload(s: &Setup) -> ! {
     }
     // Everything but stdio closes at exec, the error pipe included: its
     // closing is how the agent knows the exec happened.
-    libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 4u32 /* CLOSE_RANGE_CLOEXEC */);
+    libc::syscall(
+        libc::SYS_close_range,
+        3u32,
+        u32::MAX,
+        4u32, /* CLOSE_RANGE_CLOEXEC */
+    );
     // Rust ignores SIGPIPE; the command must not inherit that.
     libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     // Raw system calls, not libc's wrappers: musl's set*id take the
@@ -241,18 +291,32 @@ unsafe fn payload(s: &Setup) -> ! {
 }
 
 fn open_pty(cols: u16, rows: u16, user: &User) -> std::io::Result<(OwnedFd, OwnedFd)> {
-    let master = sys::openat(libc::AT_FDCWD, c"/dev/ptmx", libc::O_RDWR | libc::O_NOCTTY, 0)?;
+    let master = sys::openat(
+        libc::AT_FDCWD,
+        c"/dev/ptmx",
+        libc::O_RDWR | libc::O_NOCTTY,
+        0,
+    )?;
     let unlock: libc::c_int = 0;
     unsafe {
         if libc::ioctl(master.as_raw_fd(), TIOCSPTLCK as _, &unlock) < 0 {
             return Err(std::io::Error::last_os_error());
         }
-        let slave = libc::ioctl(master.as_raw_fd(), TIOCGPTPEER as _, libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
+        let slave = libc::ioctl(
+            master.as_raw_fd(),
+            TIOCGPTPEER as _,
+            libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
+        );
         if slave < 0 {
             return Err(std::io::Error::last_os_error());
         }
         let slave = OwnedFd::from_raw_fd(slave);
-        let size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+        let size = libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
         libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ as _, &size);
         libc::fchown(slave.as_raw_fd(), user.uid, user.gid);
         Ok((master, slave))
@@ -274,7 +338,11 @@ fn pump(fd: OwnedFd, ty: FrameType, w: Writer, cap: u64) -> (u64, u64) {
             Err(_) => break,
         };
         total += n as u64;
-        let allowed = if cap == 0 { n } else { (cap.saturating_sub(sent) as usize).min(n) };
+        let allowed = if cap == 0 {
+            n
+        } else {
+            (cap.saturating_sub(sent) as usize).min(n)
+        };
         // Past the cap, or with the host gone, keep reading so the process
         // is not blocked on a full pipe; it is counted, not sent.
         if allowed > 0 && !dead {
@@ -294,13 +362,27 @@ fn stage_message(stage: u8, errno: i32, p: &ExecStart, cwd: &str, user: &User) -
     match stage {
         x if x == Stage::Exec as u8 && errno == libc::ENOENT => format!(
             "'{arg0}' was not found in the guest{}. Check the name, or give a full path",
-            if arg0.contains('/') { String::new() } else { format!(" (looked in PATH={})", p.env.get("PATH").map(String::as_str).unwrap_or(DEFAULT_PATH)) }
+            if arg0.contains('/') {
+                String::new()
+            } else {
+                format!(
+                    " (looked in PATH={})",
+                    p.env
+                        .get("PATH")
+                        .map(String::as_str)
+                        .unwrap_or(DEFAULT_PATH)
+                )
+            }
         ),
         x if x == Stage::Exec as u8 => format!("cannot execute '{arg0}' as {}: {e}", user.name),
         x if x == Stage::Cwd as u8 => format!("cannot enter cwd '{cwd}' as {}: {e}", user.name),
-        x if x == Stage::User as u8 => format!("cannot switch to uid {} gid {}: {e}", user.uid, user.gid),
+        x if x == Stage::User as u8 => {
+            format!("cannot switch to uid {} gid {}: {e}", user.uid, user.gid)
+        }
         x if x == Stage::Branch as u8 => format!("cannot mount the branch for this exec: {e}"),
-        x if x == Stage::Proc as u8 => format!("cannot mount /proc in the rootfs (does the image have a /proc directory?): {e}"),
+        x if x == Stage::Proc as u8 => format!(
+            "cannot mount /proc in the rootfs (does the image have a /proc directory?): {e}"
+        ),
         x if x == Stage::EnterRoot as u8 => format!("cannot enter the rootfs: {e}"),
         _ => format!("exec setup failed at step {stage}: {e}"),
     }
@@ -321,12 +403,18 @@ fn cpu_bandwidth(cpus: f64) -> (u64, u64) {
 /// exec's from here on.
 pub fn start(conn: &mut Conn, id: &Value, p: ExecStart, t0: f64) -> R<()> {
     if p.argv.is_empty() || p.argv[0].is_empty() {
-        return Err(Fail::bad("exec.start needs 'argv', a non-empty array of strings, e.g. [\"bun\", \"test\"]"));
+        return Err(Fail::bad(
+            "exec.start needs 'argv', a non-empty array of strings, e.g. [\"bun\", \"test\"]",
+        ));
     }
     let user = user::resolve(p.user.as_deref())?;
     let view: Option<ExecView> = match (&p.ws, &p.branch) {
         (Some(w), b) => Some(ws::exec_view(w, b.as_ref())?),
-        (None, Some(_)) => return Err(Fail::bad("'branch' needs 'ws': the workspace the branch belongs to")),
+        (None, Some(_)) => {
+            return Err(Fail::bad(
+                "'branch' needs 'ws': the workspace the branch belongs to",
+            ))
+        }
         (None, None) => None,
     };
     let tty = p.tty.and_then(|t| t.size());
@@ -349,7 +437,11 @@ pub fn start(conn: &mut Conn, id: &Value, p: ExecStart, t0: f64) -> R<()> {
     let cwd = match (&p.cwd, &view) {
         (Some(c), _) if c.starts_with('/') => c.clone(),
         (Some(c), Some(v)) => format!("{}/{c}", v.path),
-        (Some(c), None) => return Err(Fail::bad(format!("cwd '{c}' must be absolute, or relative to a workspace given in 'ws'"))),
+        (Some(c), None) => {
+            return Err(Fail::bad(format!(
+                "cwd '{c}' must be absolute, or relative to a workspace given in 'ws'"
+            )))
+        }
         (None, Some(v)) => v.path.clone(),
         (None, None) => {
             if std::fs::metadata(format!("{ROOT}{}", user.home)).is_ok_and(|m| m.is_dir()) {
@@ -371,7 +463,8 @@ pub fn start(conn: &mut Conn, id: &Value, p: ExecStart, t0: f64) -> R<()> {
     argv.push(std::ptr::null());
     let mut envp: Vec<*const libc::c_char> = Vec::new();
     for (k, v) in &env {
-        let c = sys::cstr(format!("{k}={v}")).map_err(|_| Fail::bad(format!("env {k} contains a NUL byte")))?;
+        let c = sys::cstr(format!("{k}={v}"))
+            .map_err(|_| Fail::bad(format!("env {k} contains a NUL byte")))?;
         envp.push(c.as_ptr());
         strings.push(c);
     }
@@ -390,7 +483,8 @@ pub fn start(conn: &mut Conn, id: &Value, p: ExecStart, t0: f64) -> R<()> {
     let (mut stdin_w, mut stdout_r, mut stderr_r) = (None, None, None);
     let stdio: [RawFd; 3];
     if let Some((cols, rows)) = tty {
-        let (m, s) = open_pty(cols, rows, &user).map_err(|e| Fail::new("io", format!("cannot open a pty: {e}")))?;
+        let (m, s) = open_pty(cols, rows, &user)
+            .map_err(|e| Fail::new("io", format!("cannot open a pty: {e}")))?;
         stdio = [s.as_raw_fd(); 3];
         master = Some(m);
         child_fds.push(s);
@@ -413,24 +507,38 @@ pub fn start(conn: &mut Conn, id: &Value, p: ExecStart, t0: f64) -> R<()> {
     let (status_r, status_w) = sys::pipe()?;
 
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let cg = Arc::new(Cgroup::create(&format!("x{seq}")).map_err(|e| Fail::new("io", format!("cannot create a cgroup: {e}")))?);
+    let cg = Arc::new(
+        Cgroup::create(&format!("x{seq}"))
+            .map_err(|e| Fail::new("io", format!("cannot create a cgroup: {e}")))?,
+    );
     // Cap this exec's memory, process count and, for a branch's exec, its CPU
     // bandwidth before anything is cloned into the cgroup, so the limits hold
     // for the very first process.
     let cpu_max = view.as_ref().and_then(|v| v.cpus_each).map(cpu_bandwidth);
-    cg.set_limits(p.memory_mb.map(|mb| mb.saturating_mul(1024 * 1024)), p.max_pids, cpu_max);
+    cg.set_limits(
+        p.memory_mb.map(|mb| mb.saturating_mul(1024 * 1024)),
+        p.max_pids,
+        cpu_max,
+    );
     let cg_fd = cg.fd()?;
 
     let setup = Setup {
         root: sys::cstr(ROOT)?,
         proc_at: sys::cstr(format!("{ROOT}/proc"))?,
         boot_id: if std::path::Path::new(BOOT_ID).exists() {
-            Some((sys::cstr(BOOT_ID)?, sys::cstr(format!("{ROOT}/proc/sys/kernel/random/boot_id"))?))
+            Some((
+                sys::cstr(BOOT_ID)?,
+                sys::cstr(format!("{ROOT}/proc/sys/kernel/random/boot_id"))?,
+            ))
         } else {
             None
         },
         branch: match &view {
-            Some(ExecView { path, branch_mount: Some(b), .. }) => Some((sys::cstr(b)?, sys::cstr(format!("{ROOT}{path}"))?)),
+            Some(ExecView {
+                path,
+                branch_mount: Some(b),
+                ..
+            }) => Some((sys::cstr(b)?, sys::cstr(format!("{ROOT}{path}"))?)),
             _ => None,
         },
         cwd: sys::cstr(&cwd)?,
@@ -452,12 +560,24 @@ pub fn start(conn: &mut Conn, id: &Value, p: ExecStart, t0: f64) -> R<()> {
     args.exit_signal = libc::SIGCHLD as u64;
     args.cgroup = cg_fd.as_raw_fd() as u64;
     let started = sys::mono_ms();
-    let pid = unsafe { libc::syscall(libc::SYS_clone3, &args as *const libc::clone_args, std::mem::size_of::<libc::clone_args>()) };
+    let pid = unsafe {
+        libc::syscall(
+            libc::SYS_clone3,
+            &args as *const libc::clone_args,
+            std::mem::size_of::<libc::clone_args>(),
+        )
+    };
     if pid == 0 {
         unsafe { child(&setup) }
     }
     if pid < 0 {
-        return Err(Fail::new("io", format!("cannot start a process: {}", std::io::Error::last_os_error())));
+        return Err(Fail::new(
+            "io",
+            format!(
+                "cannot start a process: {}",
+                std::io::Error::last_os_error()
+            ),
+        ));
     }
     let pid = pid as libc::pid_t;
     drop(setup);
@@ -469,7 +589,11 @@ pub fn start(conn: &mut Conn, id: &Value, p: ExecStart, t0: f64) -> R<()> {
     let mut status_file = File::from(status_r);
     // The child's setup is a handful of system calls. If it has not
     // finished in 30 s something is stuck: kill it rather than wait forever.
-    let mut pfd = libc::pollfd { fd: err_file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    let mut pfd = libc::pollfd {
+        fd: err_file.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
     if unsafe { libc::poll(&mut pfd, 1, 30_000) } == 0 {
         cg.kill();
         let _ = status_file.read(&mut [0u8; 4]);
@@ -479,11 +603,17 @@ pub fn start(conn: &mut Conn, id: &Value, p: ExecStart, t0: f64) -> R<()> {
         cg.kill();
         let _ = status_file.read(&mut [0u8; 4]);
         let errno = i32::from_le_bytes([report[1], report[2], report[3], report[4]]);
-        return Err(Fail::new("exec_failed", stage_message(report[0], errno, &p, &cwd, &user)));
+        return Err(Fail::new(
+            "exec_failed",
+            stage_message(report[0], errno, &p, &cwd, &user),
+        ));
     }
     drop(err_file);
     RUNNING.fetch_add(1, Ordering::Relaxed);
-    conn.ok(id, json!({ "pid": pid, "ms": sys::round3(sys::mono_ms() - t0) }))?;
+    conn.ok(
+        id,
+        json!({ "pid": pid, "ms": sys::round3(sys::mono_ms() - t0) }),
+    )?;
 
     // Output.
     let cap = p.output_cap_bytes.unwrap_or(0);
@@ -492,7 +622,10 @@ pub fn start(conn: &mut Conn, id: &Value, p: ExecStart, t0: f64) -> R<()> {
     if let Some(m) = master {
         master_w = m.try_clone().ok().map(File::from);
         let w = conn.w.clone();
-        pumps.push((FrameType::Stdout, std::thread::spawn(move || pump(m, FrameType::Stdout, w, cap))));
+        pumps.push((
+            FrameType::Stdout,
+            std::thread::spawn(move || pump(m, FrameType::Stdout, w, cap)),
+        ));
     }
     for (fd, ty) in [(stdout_r, FrameType::Stdout), (stderr_r, FrameType::Stderr)] {
         if let Some(fd) = fd {
@@ -529,7 +662,9 @@ pub fn start(conn: &mut Conn, id: &Value, p: ExecStart, t0: f64) -> R<()> {
                         }
                     }
                     Ok(Some(FrameType::Json)) => {
-                        let Ok(req) = msg::parse_request(&buf) else { continue };
+                        let Ok(req) = msg::parse_request(&buf) else {
+                            continue;
+                        };
                         let res: R<Value> = match req.method.as_str() {
                             "exec.signal" => signal(&req.params, pid, &cg),
                             "exec.resize" => resize(&req.params, master_w.as_ref()),
@@ -559,7 +694,11 @@ pub fn start(conn: &mut Conn, id: &Value, p: ExecStart, t0: f64) -> R<()> {
     // Wait for the command, or the timeout.
     let mut timed_out = false;
     if let Some(ms) = p.timeout_ms.filter(|ms| *ms > 0) {
-        let mut pfd = libc::pollfd { fd: status_file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let mut pfd = libc::pollfd {
+            fd: status_file.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
         let deadline = started + ms as f64;
         loop {
             let left = deadline - sys::mono_ms();
@@ -633,8 +772,11 @@ pub fn start(conn: &mut Conn, id: &Value, p: ExecStart, t0: f64) -> R<()> {
 }
 
 fn signal(params: &Value, init: libc::pid_t, cg: &Cgroup) -> R<Value> {
-    let p: msg::ExecSignal = serde_json::from_value(params.clone())
-        .map_err(|e| Fail::bad(format!("exec.signal needs {{signal}}, a name such as \"SIGTERM\" or a number: {e}")))?;
+    let p: msg::ExecSignal = serde_json::from_value(params.clone()).map_err(|e| {
+        Fail::bad(format!(
+            "exec.signal needs {{signal}}, a name such as \"SIGTERM\" or a number: {e}"
+        ))
+    })?;
     let sig = match &p.signal {
         SignalSpec::Number(n) => Some(*n),
         SignalSpec::Name(n) => sys::signal_number(n),
@@ -661,9 +803,16 @@ fn resize(params: &Value, master: Option<&File>) -> R<Value> {
     let p: msg::ExecResize = serde_json::from_value(params.clone())
         .map_err(|e| Fail::bad(format!("exec.resize needs {{cols, rows}}: {e}")))?;
     let Some(m) = master else {
-        return Err(Fail::state("this exec has no terminal; start it with tty: true to resize it"));
+        return Err(Fail::state(
+            "this exec has no terminal; start it with tty: true to resize it",
+        ));
     };
-    let size = libc::winsize { ws_row: p.rows, ws_col: p.cols, ws_xpixel: 0, ws_ypixel: 0 };
+    let size = libc::winsize {
+        ws_row: p.rows,
+        ws_col: p.cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
     if unsafe { libc::ioctl(m.as_raw_fd(), libc::TIOCSWINSZ as _, &size) } < 0 {
         return Err(std::io::Error::last_os_error().into());
     }

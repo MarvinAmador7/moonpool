@@ -51,13 +51,20 @@ pub struct Response {
 
 impl Response {
     pub fn ok(id: Value, result: Value) -> Response {
-        Response { id, result: Some(result), error: None }
+        Response {
+            id,
+            result: Some(result),
+            error: None,
+        }
     }
     pub fn err(id: Value, code: &str, message: impl Into<String>) -> Response {
         Response {
             id,
             result: None,
-            error: Some(ErrorBody { code: code.to_string(), message: message.into() }),
+            error: Some(ErrorBody {
+                code: code.to_string(),
+                message: message.into(),
+            }),
         }
     }
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -385,7 +392,8 @@ mod tests {
         assert_eq!(r.method, "ping");
         assert!(r.id.is_null());
         assert!(r.params.is_null());
-        let r = parse_request(br#"{"id":"a-1","method":"x","params":{"k":1},"extra":true}"#).unwrap();
+        let r =
+            parse_request(br#"{"id":"a-1","method":"x","params":{"k":1},"extra":true}"#).unwrap();
         assert_eq!(r.id, json!("a-1"));
     }
 
@@ -420,7 +428,8 @@ mod tests {
         assert_eq!(e.tty.unwrap().size(), Some((120, 40)));
         assert_eq!(e.timeout_ms, Some(5000));
         assert_eq!(e.branch, Some(TxRef::Name("try-a".into())));
-        let e: ExecStart = serde_json::from_value(json!({"argv":["true"],"tty":true,"branch":3})).unwrap();
+        let e: ExecStart =
+            serde_json::from_value(json!({"argv":["true"],"tty":true,"branch":3})).unwrap();
         assert_eq!(e.tty.unwrap().size(), Some((80, 24)));
         assert_eq!(e.branch, Some(TxRef::Id(3)));
         assert!(!e.stdin);
@@ -435,9 +444,17 @@ mod tests {
             code: Some(0),
             signal: None,
             timed_out: false,
-            bytes: StreamBytes { stdout: 5, stderr: 0 },
+            bytes: StreamBytes {
+                stdout: 5,
+                stderr: 0,
+            },
             truncated: StreamBytes::default(),
-            cost: Cost { wall_ms: 1.5, cpu_ms: 0.5, peak_rss_mb: 2.0, disk_written_mb: 0.0 },
+            cost: Cost {
+                wall_ms: 1.5,
+                cpu_ms: 0.5,
+                peak_rss_mb: 2.0,
+                disk_written_mb: 0.0,
+            },
             changed: None,
             ms: 1.5,
         };
@@ -453,7 +470,10 @@ mod tests {
     #[test]
     fn responses() {
         let ok = Response::ok(json!(7), json!({"ms": 0.1}));
-        assert_eq!(String::from_utf8(ok.to_bytes()).unwrap(), r#"{"id":7,"result":{"ms":0.1}}"#);
+        assert_eq!(
+            String::from_utf8(ok.to_bytes()).unwrap(),
+            r#"{"id":7,"result":{"ms":0.1}}"#
+        );
         let err = Response::err(json!(7), "unavailable", "frozen");
         let v: Value = serde_json::from_slice(&err.to_bytes()).unwrap();
         assert_eq!(v["error"]["code"], "unavailable");
@@ -462,32 +482,65 @@ mod tests {
 
     #[test]
     fn ws_shapes() {
-        let c = Change { path: "src/a.ts".into(), kind: ChangeKind::Modified, bytes: 10, path_bytes: None };
+        let c = Change {
+            path: "src/a.ts".into(),
+            kind: ChangeKind::Modified,
+            bytes: 10,
+            path_bytes: None,
+        };
         // A UTF-8 path leaves pathBytes out entirely.
-        assert_eq!(serde_json::to_string(&c).unwrap(), r#"{"path":"src/a.ts","kind":"modified","bytes":10}"#);
+        assert_eq!(
+            serde_json::to_string(&c).unwrap(),
+            r#"{"path":"src/a.ts","kind":"modified","bytes":10}"#
+        );
         // A non-UTF-8 path keeps a lossy `path` and adds base64 `pathBytes`.
-        let c = Change { path: "a\u{fffd}b".into(), kind: ChangeKind::Added, bytes: 1, path_bytes: Some("Yf9i".into()) };
+        let c = Change {
+            path: "a\u{fffd}b".into(),
+            kind: ChangeKind::Added,
+            bytes: 1,
+            path_bytes: Some("Yf9i".into()),
+        };
         let j = serde_json::to_string(&c).unwrap();
-        assert_eq!(j, r#"{"path":"a�b","kind":"added","bytes":1,"pathBytes":"Yf9i"}"#);
-        let t = TxInfo { id: 2, name: "try".into(), parent: Some(1), at: 5, changed: 3, kind: TxKind::Branch, state: TxState::RolledBack };
+        assert_eq!(
+            j,
+            r#"{"path":"a�b","kind":"added","bytes":1,"pathBytes":"Yf9i"}"#
+        );
+        let t = TxInfo {
+            id: 2,
+            name: "try".into(),
+            parent: Some(1),
+            at: 5,
+            changed: 3,
+            kind: TxKind::Branch,
+            state: TxState::RolledBack,
+        };
         let v = serde_json::to_value(&t).unwrap();
         assert_eq!(v["kind"], "branch");
         assert_eq!(v["state"], "rolledBack");
-        let p: WsParams = serde_json::from_value(json!({"ws":"w1","to":"try","count":8,"cpusEach":1.5})).unwrap();
+        let p: WsParams =
+            serde_json::from_value(json!({"ws":"w1","to":"try","count":8,"cpusEach":1.5})).unwrap();
         assert_eq!(p.to, Some(TxRef::Name("try".into())));
         assert_eq!(p.count, Some(8));
         assert_eq!(p.cpus_each, Some(1.5));
         // Absent cpusEach stays None (no cap).
         let p: WsParams = serde_json::from_value(json!({"ws":"w1","count":8})).unwrap();
         assert_eq!(p.cpus_each, None);
-        let m: Manifest = serde_json::from_str(r#"{"base":"git:abc","deleted":["x"],"entries":2,"bytes":9}"#).unwrap();
+        let m: Manifest =
+            serde_json::from_str(r#"{"base":"git:abc","deleted":["x"],"entries":2,"bytes":9}"#)
+                .unwrap();
         assert_eq!(m.deleted, ["x"]);
         // A manifest with no non-UTF-8 deletions omits deletedBytes.
         assert!(!serde_json::to_string(&m).unwrap().contains("deletedBytes"));
         // deletedBytes carries the raw bytes of a non-UTF-8 deletion, and round-trips.
         let raw = r#"{"base":"none","deleted":["a�b"],"deletedBytes":[{"index":0,"pathBytes":"Yf9i"}],"entries":0,"bytes":0}"#;
         let m2: Manifest = serde_json::from_str(raw).unwrap();
-        assert_eq!(m2.deleted_bytes, [RawPath { index: 0, path_bytes: "Yf9i".into() }]);
+        assert_eq!(
+            m2.deleted_bytes,
+            [RawPath {
+                index: 0,
+                path_bytes: "Yf9i".into()
+            }]
+        );
         let back: Manifest = serde_json::from_slice(&serde_json::to_vec(&m2).unwrap()).unwrap();
         assert_eq!(back, m2);
     }

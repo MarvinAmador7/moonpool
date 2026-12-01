@@ -19,7 +19,10 @@ pub struct Fail {
 
 impl Fail {
     pub fn new(code: &'static str, msg: impl Into<String>) -> Fail {
-        Fail { code, msg: msg.into() }
+        Fail {
+            code,
+            msg: msg.into(),
+        }
     }
     pub fn bad(msg: impl Into<String>) -> Fail {
         Fail::new("bad_request", msg)
@@ -60,7 +63,10 @@ pub struct Conn {
 impl Conn {
     pub fn new(fd: OwnedFd) -> io::Result<Conn> {
         let r = File::from(fd.try_clone()?);
-        Ok(Conn { r, w: Arc::new(Mutex::new(File::from(fd))) })
+        Ok(Conn {
+            r,
+            w: Arc::new(Mutex::new(File::from(fd))),
+        })
     }
 
     pub fn read(&mut self, payload: &mut Vec<u8>) -> Result<Option<FrameType>, FrameError> {
@@ -68,11 +74,19 @@ impl Conn {
     }
 
     pub fn ok(&self, id: &Value, result: Value) -> io::Result<()> {
-        send(&self.w, FrameType::Json, &Response::ok(id.clone(), result).to_bytes())
+        send(
+            &self.w,
+            FrameType::Json,
+            &Response::ok(id.clone(), result).to_bytes(),
+        )
     }
 
     pub fn fail(&self, id: &Value, f: &Fail) -> io::Result<()> {
-        send(&self.w, FrameType::Json, &Response::err(id.clone(), f.code, f.msg.clone()).to_bytes())
+        send(
+            &self.w,
+            FrameType::Json,
+            &Response::err(id.clone(), f.code, f.msg.clone()).to_bytes(),
+        )
     }
 
     /// Ends the connection in both directions; a thread blocked reading it
@@ -93,7 +107,11 @@ const CHUNK: usize = 256 * 1024;
 
 impl DataWriter {
     pub fn new(w: Writer) -> DataWriter {
-        DataWriter { w, buf: Vec::with_capacity(CHUNK), total: 0 }
+        DataWriter {
+            w,
+            buf: Vec::with_capacity(CHUNK),
+            total: 0,
+        }
     }
     pub fn finish(&mut self) -> io::Result<()> {
         self.flush()
@@ -133,7 +151,14 @@ pub struct DataReader<'a> {
 
 impl<'a> DataReader<'a> {
     pub fn new(conn: &'a mut Conn, limit: Option<u64>) -> DataReader<'a> {
-        DataReader { conn, buf: Vec::new(), pos: 0, done: limit == Some(0), left: limit, total: 0 }
+        DataReader {
+            conn,
+            buf: Vec::new(),
+            pos: 0,
+            done: limit == Some(0),
+            left: limit,
+            total: 0,
+        }
     }
 
     /// Reads and drops what is left of the stream, so the answer is not
@@ -164,12 +189,10 @@ impl Read for DataReader<'_> {
                         format!("expected a type-4 data frame, got type {}", other as u8),
                     ))
                 }
-                Ok(None) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "the connection closed before the data ended (send an empty type-4 frame last)",
-                    ))
-                }
+                Ok(None) => return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "the connection closed before the data ended (send an empty type-4 frame last)",
+                )),
                 Err(e) => return Err(e.into()),
             }
         }

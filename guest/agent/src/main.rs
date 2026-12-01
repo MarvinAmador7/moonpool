@@ -34,7 +34,9 @@ mod ws_snap;
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
-    eprintln!("moonpool-agent runs only as PID 1 of a Linux guest; build it with scripts/build-guest.sh");
+    eprintln!(
+        "moonpool-agent runs only as PID 1 of a Linux guest; build it with scripts/build-guest.sh"
+    );
     std::process::exit(2);
 }
 
@@ -125,7 +127,10 @@ mod agent {
         use std::io::{Read, Seek, SeekFrom};
         let mut magic = [0u8; 8];
         fs::File::open(device)
-            .and_then(|mut f| f.seek(SeekFrom::Start(0x10040)).and_then(|_| f.read_exact(&mut magic)))
+            .and_then(|mut f| {
+                f.seek(SeekFrom::Start(0x10040))
+                    .and_then(|_| f.read_exact(&mut magic))
+            })
             .is_ok_and(|_| &magic == b"_BHRfS_M")
     }
 
@@ -135,7 +140,9 @@ mod agent {
         let t0 = sys::mono_ms();
         while fs::metadata(DISK).is_err() {
             if sys::mono_ms() - t0 > 1000.0 {
-                return Err(io::Error::other(format!("{DISK} did not appear: this VM has no root disk attached")));
+                return Err(io::Error::other(format!(
+                    "{DISK} did not appear: this VM has no root disk attached"
+                )));
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
@@ -144,12 +151,31 @@ mod agent {
         let btrfs = is_btrfs(DISK);
         if btrfs {
             // discard=async: freed blocks are returned to the host in batches, off the write path.
-            sys::mount(Some(DISK), ROOT, Some("btrfs"), libc::MS_NOATIME, Some("discard=async"))?;
+            sys::mount(
+                Some(DISK),
+                ROOT,
+                Some("btrfs"),
+                libc::MS_NOATIME,
+                Some("discard=async"),
+            )?;
         } else {
-            sys::mount(Some(DISK), ROOT, Some("ext4"), libc::MS_NOATIME, Some("discard"))?;
+            sys::mount(
+                Some(DISK),
+                ROOT,
+                Some("ext4"),
+                libc::MS_NOATIME,
+                Some("discard"),
+            )?;
         }
         ws::use_snapshots(btrfs);
-        for (dir, mode) in [("proc", 0o555), ("sys", 0o555), ("dev", 0o755), ("run", 0o755), ("tmp", 0o1777), (".moonpool", 0o700)] {
+        for (dir, mode) in [
+            ("proc", 0o555),
+            ("sys", 0o555),
+            ("dev", 0o755),
+            ("run", 0o755),
+            ("tmp", 0o1777),
+            (".moonpool", 0o700),
+        ] {
             let p = format!("{ROOT}/{dir}");
             if fs::symlink_metadata(&p).is_err() {
                 mkdir(&p, mode);
@@ -162,18 +188,42 @@ mod agent {
         }
         // What every exec sees besides the disk: the agent's /dev, a /sys
         // and a fresh /run. Each exec mounts its own /proc.
-        sys::mount(Some("/dev"), &format!("{ROOT}/dev"), None, libc::MS_BIND | libc::MS_REC, None)?;
+        sys::mount(
+            Some("/dev"),
+            &format!("{ROOT}/dev"),
+            None,
+            libc::MS_BIND | libc::MS_REC,
+            None,
+        )?;
         let nsx = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
         try_mount("sysfs", &format!("{ROOT}/sys"), "sysfs", nsx, None);
-        try_mount("tmpfs", &format!("{ROOT}/run"), "tmpfs", libc::MS_NOSUID | libc::MS_NODEV, Some("mode=755"));
+        try_mount(
+            "tmpfs",
+            &format!("{ROOT}/run"),
+            "tmpfs",
+            libc::MS_NOSUID | libc::MS_NODEV,
+            Some("mode=755"),
+        );
 
         // The workspace store: the agent reaches it under /run/mp/store,
         // and execs find an empty directory they cannot read in its place.
         for d in ["/run/mp", ws::STORE] {
             mkdir(d, 0o700);
         }
-        sys::mount(Some(&format!("{ROOT}/.moonpool")), ws::STORE, None, libc::MS_BIND, None)?;
-        sys::mount(Some("tmpfs"), &format!("{ROOT}/.moonpool"), Some("tmpfs"), libc::MS_RDONLY | nsx, Some("size=4k,mode=000"))?;
+        sys::mount(
+            Some(&format!("{ROOT}/.moonpool")),
+            ws::STORE,
+            None,
+            libc::MS_BIND,
+            None,
+        )?;
+        sys::mount(
+            Some("tmpfs"),
+            &format!("{ROOT}/.moonpool"),
+            Some("tmpfs"),
+            libc::MS_RDONLY | nsx,
+            Some("size=4k,mode=000"),
+        )?;
         Ok(())
     }
 
@@ -181,16 +231,40 @@ mod agent {
         for d in ["/dev", "/proc", "/sys", "/run", "/mnt", ROOT] {
             mkdir(d, 0o755);
         }
-        try_mount("devtmpfs", "/dev", "devtmpfs", libc::MS_NOSUID, Some("mode=755"));
+        try_mount(
+            "devtmpfs",
+            "/dev",
+            "devtmpfs",
+            libc::MS_NOSUID,
+            Some("mode=755"),
+        );
         stdio();
         let nsx = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
         try_mount("proc", "/proc", "proc", nsx, None);
         try_mount("sysfs", "/sys", "sysfs", nsx, None);
-        try_mount("tmpfs", "/run", "tmpfs", libc::MS_NOSUID | libc::MS_NODEV, Some("mode=755"));
+        try_mount(
+            "tmpfs",
+            "/run",
+            "tmpfs",
+            libc::MS_NOSUID | libc::MS_NODEV,
+            Some("mode=755"),
+        );
         mkdir("/dev/pts", 0o755);
         mkdir("/dev/shm", 0o1777);
-        try_mount("devpts", "/dev/pts", "devpts", libc::MS_NOSUID | libc::MS_NOEXEC, Some("gid=5,mode=620,ptmxmode=666"));
-        try_mount("tmpfs", "/dev/shm", "tmpfs", libc::MS_NOSUID | libc::MS_NODEV, Some("mode=1777"));
+        try_mount(
+            "devpts",
+            "/dev/pts",
+            "devpts",
+            libc::MS_NOSUID | libc::MS_NOEXEC,
+            Some("gid=5,mode=620,ptmxmode=666"),
+        );
+        try_mount(
+            "tmpfs",
+            "/dev/shm",
+            "tmpfs",
+            libc::MS_NOSUID | libc::MS_NODEV,
+            Some("mode=1777"),
+        );
         if let Err(e) = cgroup::init() {
             log(&format!("cgroup v2: {e}"));
         }
@@ -233,7 +307,11 @@ mod agent {
             addr.svm_port = msg::CONTROL_PORT;
             addr.svm_cid = libc::VMADDR_CID_ANY;
             let len = std::mem::size_of::<libc::sockaddr_vm>() as libc::socklen_t;
-            if libc::bind(fd.as_raw_fd(), &addr as *const _ as *const libc::sockaddr, len) < 0
+            if libc::bind(
+                fd.as_raw_fd(),
+                &addr as *const _ as *const libc::sockaddr,
+                len,
+            ) < 0
                 || libc::listen(fd.as_raw_fd(), 128) < 0
             {
                 return Err(io::Error::last_os_error());
@@ -244,7 +322,9 @@ mod agent {
 
     pub fn run() -> ! {
         if unsafe { libc::getpid() } != 1 {
-            eprintln!("moonpool-agent must be PID 1 of a Moonpool guest (the /init of its initramfs)");
+            eprintln!(
+                "moonpool-agent must be PID 1 of a Moonpool guest (the /init of its initramfs)"
+            );
             std::process::exit(2);
         }
         boot();
@@ -254,17 +334,28 @@ mod agent {
         let listener = match listen() {
             Ok(l) => l,
             Err(e) => {
-                log(&format!("cannot listen on vsock port {}: {e}; powering off", msg::CONTROL_PORT));
+                log(&format!(
+                    "cannot listen on vsock port {}: {e}; powering off",
+                    msg::CONTROL_PORT
+                ));
                 power_off();
             }
         };
         let _ = BOOT_MS.set(sys::round3(sys::boot_clock_ms()));
-        log(&format!("listening, {} ms after kernel start", BOOT_MS.get().copied().unwrap_or(0.0)));
+        log(&format!(
+            "listening, {} ms after kernel start",
+            BOOT_MS.get().copied().unwrap_or(0.0)
+        ));
         loop {
             let mut addr: libc::sockaddr_vm = unsafe { std::mem::zeroed() };
             let mut len = std::mem::size_of::<libc::sockaddr_vm>() as libc::socklen_t;
             let fd = unsafe {
-                libc::accept4(listener.as_raw_fd(), &mut addr as *mut _ as *mut libc::sockaddr, &mut len, libc::SOCK_CLOEXEC)
+                libc::accept4(
+                    listener.as_raw_fd(),
+                    &mut addr as *mut _ as *mut libc::sockaddr,
+                    &mut len,
+                    libc::SOCK_CLOEXEC,
+                )
             };
             if fd < 0 {
                 continue;
@@ -275,14 +366,16 @@ mod agent {
             if addr.svm_cid != msg::HOST_CID {
                 continue;
             }
-            let spawned = std::thread::Builder::new().stack_size(512 * 1024).spawn(move || {
-                // A bug in one request ends that connection, not PID 1.
-                let _ = std::panic::catch_unwind(move || {
-                    if let Ok(conn) = Conn::new(fd) {
-                        serve(conn);
-                    }
+            let spawned = std::thread::Builder::new()
+                .stack_size(512 * 1024)
+                .spawn(move || {
+                    // A bug in one request ends that connection, not PID 1.
+                    let _ = std::panic::catch_unwind(move || {
+                        if let Ok(conn) = Conn::new(fd) {
+                            serve(conn);
+                        }
+                    });
                 });
-            });
             if let Err(e) = spawned {
                 log(&format!("cannot start a thread for a connection: {e}"));
             }
@@ -315,7 +408,10 @@ mod agent {
                     return;
                 }
             };
-            let streaming = matches!(req.method.as_str(), "exec.start" | "copy.in" | "copy.out" | "ws.export" | "ws.apply");
+            let streaming = matches!(
+                req.method.as_str(),
+                "exec.start" | "copy.in" | "copy.out" | "ws.export" | "ws.apply"
+            );
             let res = dispatch(&mut conn, &req, t0);
             let sent = match res {
                 Ok(Some(v)) => conn.ok(&req.id, v),
@@ -333,10 +429,19 @@ mod agent {
     /// it is still sending: stop writing, then read until it stops too.
     fn linger(conn: &mut Conn) {
         let fd = conn.r.as_raw_fd();
-        let tv = libc::timeval { tv_sec: 2, tv_usec: 0 };
+        let tv = libc::timeval {
+            tv_sec: 2,
+            tv_usec: 0,
+        };
         unsafe {
             libc::shutdown(fd, libc::SHUT_WR);
-            libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVTIMEO, &tv as *const _ as *const libc::c_void, std::mem::size_of::<libc::timeval>() as libc::socklen_t);
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_RCVTIMEO,
+                &tv as *const _ as *const libc::c_void,
+                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+            );
         }
         let mut sink = [0u8; 65536];
         let mut left = 64 << 20;
@@ -359,10 +464,16 @@ mod agent {
                 format!("the guest is frozen for a snapshot, so '{m}' is refused. After a restore send 'handshake'; if no snapshot was restored send 'fs.thaw'"),
             ));
         }
-        let needs_rootfs = m.starts_with("ws.") || m.starts_with("exec.") || m.starts_with("copy.") || m.starts_with("fs.");
+        let needs_rootfs = m.starts_with("ws.")
+            || m.starts_with("exec.")
+            || m.starts_with("copy.")
+            || m.starts_with("fs.");
         if needs_rootfs {
             if let Some(e) = ROOTFS_ERROR.get() {
-                return Err(Fail::new("no_rootfs", format!("'{m}' needs the root disk, and it is not mounted: {e}")));
+                return Err(Fail::new(
+                    "no_rootfs",
+                    format!("'{m}' needs the root disk, and it is not mounted: {e}"),
+                ));
             }
         }
         let v = match m {
@@ -504,7 +615,14 @@ mod agent {
         let kb = |key: &str| -> u64 {
             meminfo
                 .lines()
-                .find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.split_whitespace().next()?.parse().ok())
+                .find_map(|l| {
+                    l.strip_prefix(key)?
+                        .strip_prefix(':')?
+                        .split_whitespace()
+                        .next()?
+                        .parse()
+                        .ok()
+                })
                 .unwrap_or(0)
         };
         let load: Vec<f64> = fs::read_to_string("/proc/loadavg")
@@ -521,7 +639,11 @@ mod agent {
                     let bs = st.f_frsize as u64;
                     // btrfs allocates inodes dynamically and reports f_files == 0; there is no inode
                     // budget to run out of, so report null rather than a 0 that reads as exhaustion.
-                    let inodes_free = if st.f_files == 0 { json!(null) } else { json!(st.f_ffree as u64) };
+                    let inodes_free = if st.f_files == 0 {
+                        json!(null)
+                    } else {
+                        json!(st.f_ffree as u64)
+                    };
                     disk = json!({ "totalBytes": st.f_blocks as u64 * bs, "freeBytes": st.f_bfree as u64 * bs,
                                    "availBytes": st.f_bavail as u64 * bs, "inodesFree": inodes_free });
                 }
@@ -545,7 +667,14 @@ mod agent {
         b[6] = (b[6] & 0x0f) | 0x40;
         b[8] = (b[8] & 0x3f) | 0x80;
         let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-        format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+        format!(
+            "{}-{}-{}-{}-{}",
+            &h[0..8],
+            &h[8..12],
+            &h[12..16],
+            &h[16..20],
+            &h[20..32]
+        )
     }
 
     /// SPEC §4.4, steps 1 to 3 and 6. Steps 4 and 5 (restarting what holds
@@ -563,12 +692,23 @@ mod agent {
             buf_size: libc::c_int,
             buf: [u8; 512],
         }
-        let mut info = PoolInfo { entropy_count: (entropy.len() * 8) as libc::c_int, buf_size: entropy.len() as libc::c_int, buf: [0; 512] };
+        let mut info = PoolInfo {
+            entropy_count: (entropy.len() * 8) as libc::c_int,
+            buf_size: entropy.len() as libc::c_int,
+            buf: [0; 512],
+        };
         info.buf[..entropy.len()].copy_from_slice(&entropy);
-        let urandom = fs::OpenOptions::new().read(true).write(true).open("/dev/urandom")?;
+        let urandom = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/urandom")?;
         for (name, r) in [
-            ("RNDADDENTROPY", unsafe { libc::ioctl(urandom.as_raw_fd(), RNDADDENTROPY as _, &info) }),
-            ("RNDRESEEDCRNG", unsafe { libc::ioctl(urandom.as_raw_fd(), RNDRESEEDCRNG as _, 0) }),
+            ("RNDADDENTROPY", unsafe {
+                libc::ioctl(urandom.as_raw_fd(), RNDADDENTROPY as _, &info)
+            }),
+            ("RNDRESEEDCRNG", unsafe {
+                libc::ioctl(urandom.as_raw_fd(), RNDRESEEDCRNG as _, 0)
+            }),
         ] {
             if r < 0 {
                 return Err(Fail::new(
@@ -579,19 +719,34 @@ mod agent {
         }
         // 2. The clock stopped at the snapshot.
         if let Some(ms) = p.wall_clock.filter(|ms| *ms > 0.0) {
-            let t = libc::timespec { tv_sec: (ms / 1000.0) as _, tv_nsec: ((ms % 1000.0) * 1e6) as libc::c_long };
+            let t = libc::timespec {
+                tv_sec: (ms / 1000.0) as _,
+                tv_nsec: ((ms % 1000.0) * 1e6) as libc::c_long,
+            };
             if unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &t) } < 0 {
-                return Err(Fail::new("handshake_failed", format!("clock_settime failed: {}", io::Error::last_os_error())));
+                return Err(Fail::new(
+                    "handshake_failed",
+                    format!("clock_settime failed: {}", io::Error::last_os_error()),
+                ));
             }
         }
         // 6, first half: the filesystem must take writes for step 3.
         let was_frozen = FROZEN.load(Ordering::SeqCst);
         if was_frozen {
-            freeze_fs(false).map_err(|e| Fail::new("handshake_failed", format!("cannot thaw the root filesystem: {e}")))?;
+            freeze_fs(false).map_err(|e| {
+                Fail::new(
+                    "handshake_failed",
+                    format!("cannot thaw the root filesystem: {e}"),
+                )
+            })?;
         }
         // 3. Identity.
         if let Some(idn) = &p.identity {
-            if let Some(h) = idn.hostname.as_deref().filter(|h| !h.is_empty() && h.len() <= 64) {
+            if let Some(h) = idn
+                .hostname
+                .as_deref()
+                .filter(|h| !h.is_empty() && h.len() <= 64)
+            {
                 unsafe { libc::sethostname(h.as_ptr() as *const libc::c_char, h.len()) };
                 let _ = write_in_root("/etc/hostname", format!("{h}\n").as_bytes());
             }
@@ -620,7 +775,13 @@ mod agent {
     fn write_in_root(path: &str, data: &[u8]) -> io::Result<()> {
         let root = files::root_fd()?;
         let rel = sys::cstr(path.trim_start_matches('/'))?;
-        let fd = sys::openat2(root.as_raw_fd(), &rel, libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC, 0o644, sys::RESOLVE_IN_ROOT)?;
+        let fd = sys::openat2(
+            root.as_raw_fd(),
+            &rel,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
+            0o644,
+            sys::RESOLVE_IN_ROOT,
+        )?;
         fs::File::from(fd).write_all(data)
     }
 }

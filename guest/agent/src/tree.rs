@@ -39,10 +39,14 @@ pub fn same_link(a: &Path, b: &Path) -> bool {
 
 /// Whether two regular files of the same length hold the same bytes.
 pub fn same_bytes(a: &Path, b: &Path) -> bool {
-    let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(a), fs::File::open(b)) else { return false };
+    let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(a), fs::File::open(b)) else {
+        return false;
+    };
     let (mut ba, mut bb) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
     loop {
-        let Ok(n) = fa.read(&mut ba) else { return false };
+        let Ok(n) = fa.read(&mut ba) else {
+            return false;
+        };
         if n == 0 {
             return matches!(fb.read(&mut bb), Ok(0));
         }
@@ -93,11 +97,31 @@ fn xattrs(src: &CString, dst: &CString) {
         return;
     }
     let mut value = vec![0u8; 65536];
-    for name in names[..n as usize].split(|b| *b == 0).filter(|s| !s.is_empty()) {
-        let Ok(name) = CString::new(name) else { continue };
-        let len = unsafe { libc::lgetxattr(src.as_ptr(), name.as_ptr(), value.as_mut_ptr().cast(), value.len()) };
+    for name in names[..n as usize]
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+    {
+        let Ok(name) = CString::new(name) else {
+            continue;
+        };
+        let len = unsafe {
+            libc::lgetxattr(
+                src.as_ptr(),
+                name.as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+            )
+        };
         if len >= 0 {
-            unsafe { libc::lsetxattr(dst.as_ptr(), name.as_ptr(), value.as_ptr().cast(), len as usize, 0) };
+            unsafe {
+                libc::lsetxattr(
+                    dst.as_ptr(),
+                    name.as_ptr(),
+                    value.as_ptr().cast(),
+                    len as usize,
+                    0,
+                )
+            };
         }
     }
 }
@@ -116,10 +140,24 @@ pub fn copy_meta(st: &libc::stat, dst: &Path, xattr_src: Option<&Path>) -> io::R
         xattrs(&sys::cpath(src)?, &d);
     }
     let times = [
-        libc::timespec { tv_sec: st.st_atime, tv_nsec: st.st_atime_nsec },
-        libc::timespec { tv_sec: st.st_mtime, tv_nsec: st.st_mtime_nsec },
+        libc::timespec {
+            tv_sec: st.st_atime,
+            tv_nsec: st.st_atime_nsec,
+        },
+        libc::timespec {
+            tv_sec: st.st_mtime,
+            tv_nsec: st.st_mtime_nsec,
+        },
     ];
-    if unsafe { libc::utimensat(libc::AT_FDCWD, d.as_ptr(), times.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) } < 0 {
+    if unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            d.as_ptr(),
+            times.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } < 0
+    {
         return Err(io::Error::last_os_error());
     }
     Ok(())
@@ -132,10 +170,16 @@ fn copy_data(src: &fs::File, dst: &fs::File, size: u64) -> io::Result<()> {
     match btrfs::clone_file(src.as_raw_fd(), dst.as_raw_fd()) {
         Ok(()) => Ok(()),
         // Not shareable (another filesystem, a file marked no-COW): copy.
-        Err(e) if matches!(e.raw_os_error(), Some(libc::EXDEV | libc::EOPNOTSUPP | libc::EINVAL | libc::ENOTTY)) => {
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::EXDEV | libc::EOPNOTSUPP | libc::EINVAL | libc::ENOTTY)
+            ) =>
+        {
             let mut off: libc::off_t = 0;
             while (off as u64) < size {
-                let n = unsafe { libc::sendfile(dst.as_raw_fd(), src.as_raw_fd(), &mut off, 1 << 24) };
+                let n =
+                    unsafe { libc::sendfile(dst.as_raw_fd(), src.as_raw_fd(), &mut off, 1 << 24) };
                 if n < 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -150,7 +194,12 @@ fn copy_data(src: &fs::File, dst: &fs::File, size: u64) -> io::Result<()> {
 }
 
 fn open_nofollow(path: &Path, flags: i32, mode: u32) -> io::Result<fs::File> {
-    Ok(fs::File::from(sys::openat(libc::AT_FDCWD, &sys::cpath(path)?, flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, mode)?))
+    Ok(fs::File::from(sys::openat(
+        libc::AT_FDCWD,
+        &sys::cpath(path)?,
+        flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        mode,
+    )?))
 }
 
 /// Makes the existing regular file `dst` hold `src`'s bytes, in place: it
@@ -160,7 +209,12 @@ pub fn clone_over(src: &Path, dst: &Path, st: &libc::stat) -> io::Result<()> {
     let d = match open_nofollow(dst, libc::O_WRONLY, 0) {
         Ok(d) => d,
         // No write bit for anyone does not stop root, but an immutable file does; say which file.
-        Err(e) => return Err(io::Error::new(e.kind(), format!("cannot open {} to revert it: {e}", dst.display()))),
+        Err(e) => {
+            return Err(io::Error::new(
+                e.kind(),
+                format!("cannot open {} to revert it: {e}", dst.display()),
+            ))
+        }
     };
     d.set_len(st.st_size as u64)?;
     copy_data(&s, &d, st.st_size as u64)

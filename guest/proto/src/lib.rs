@@ -6,4 +6,6 @@
 pub mod frame;
 pub mod msg;
 
-pub use frame::{read_frame, write_frame, Decoder, FrameError, FrameType, MAX_FRAME_LEN, MAX_PAYLOAD};
+pub use frame::{
+    read_frame, write_frame, Decoder, FrameError, FrameType, MAX_FRAME_LEN, MAX_PAYLOAD,
+};

@@ -44,7 +44,11 @@ fn loopback_up() -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
         let fd = OwnedFd::from_raw_fd(fd);
-        let mut req = IfReq { name: [0; 16], flags: 0, pad: [0; 22] };
+        let mut req = IfReq {
+            name: [0; 16],
+            flags: 0,
+            pad: [0; 22],
+        };
         req.name[..2].copy_from_slice(b"lo");
         if libc::ioctl(fd.as_raw_fd(), libc::SIOCGIFFLAGS as _, &mut req) < 0 {
             return Err(io::Error::last_os_error());
@@ -69,7 +73,12 @@ fn dial_host() -> io::Result<OwnedFd> {
         addr.svm_port = HOST_PORT;
         addr.svm_cid = HOST_CID;
         let len = std::mem::size_of::<libc::sockaddr_vm>() as libc::socklen_t;
-        if libc::connect(fd.as_raw_fd(), &addr as *const _ as *const libc::sockaddr, len) < 0 {
+        if libc::connect(
+            fd.as_raw_fd(),
+            &addr as *const _ as *const libc::sockaddr,
+            len,
+        ) < 0
+        {
             return Err(io::Error::last_os_error());
         }
         Ok(fd)
@@ -89,7 +98,14 @@ fn read(fd: RawFd, buf: &mut [u8]) -> isize {
 fn write_all(fd: RawFd, mut data: &[u8]) -> bool {
     while !data.is_empty() {
         // MSG_NOSIGNAL: a peer that went away is an error here, not a signal to PID 1.
-        let n = unsafe { libc::send(fd, data.as_ptr() as *const libc::c_void, data.len(), libc::MSG_NOSIGNAL) };
+        let n = unsafe {
+            libc::send(
+                fd,
+                data.as_ptr() as *const libc::c_void,
+                data.len(),
+                libc::MSG_NOSIGNAL,
+            )
+        };
         if n < 0 {
             if io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                 continue;
@@ -128,21 +144,28 @@ fn relay(client: TcpStream, host: OwnedFd) {
     // Host to client, on a second thread. When the host is done there is
     // nothing more to relay: the client gets end of stream.
     let down = {
-        let (client, host, host_done, up_done) = (client.clone(), host.clone(), host_done.clone(), up_done.clone());
-        std::thread::Builder::new().stack_size(128 * 1024).spawn(move || {
-            pump(host.as_raw_fd(), client.as_raw_fd());
-            host_done.store(true, Ordering::SeqCst);
-            let _ = client.shutdown(Shutdown::Write);
-            shut(host.as_raw_fd(), libc::SHUT_RD);
-            // A client that neither closes nor sends must not hold a relay for ever.
-            for _ in 0..50 {
-                if up_done.load(Ordering::SeqCst) {
-                    return;
+        let (client, host, host_done, up_done) = (
+            client.clone(),
+            host.clone(),
+            host_done.clone(),
+            up_done.clone(),
+        );
+        std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                pump(host.as_raw_fd(), client.as_raw_fd());
+                host_done.store(true, Ordering::SeqCst);
+                let _ = client.shutdown(Shutdown::Write);
+                shut(host.as_raw_fd(), libc::SHUT_RD);
+                // A client that neither closes nor sends must not hold a relay for ever.
+                for _ in 0..50 {
+                    if up_done.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            let _ = client.shutdown(Shutdown::Both);
-        })
+                let _ = client.shutdown(Shutdown::Both);
+            })
     };
     let Ok(down) = down else {
         return;
@@ -157,9 +180,18 @@ fn relay(client: TcpStream, host: OwnedFd) {
         // The host answered and closed while the client was still sending
         // (a refusal, usually). Read what the client has left for a moment,
         // so closing does not reset the connection under the answer.
-        let tv = libc::timeval { tv_sec: 2, tv_usec: 0 };
+        let tv = libc::timeval {
+            tv_sec: 2,
+            tv_usec: 0,
+        };
         unsafe {
-            libc::setsockopt(client.as_raw_fd(), libc::SOL_SOCKET, libc::SO_RCVTIMEO, &tv as *const _ as *const libc::c_void, std::mem::size_of::<libc::timeval>() as libc::socklen_t);
+            libc::setsockopt(
+                client.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_RCVTIMEO,
+                &tv as *const _ as *const libc::c_void,
+                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+            );
         }
         let mut sink = vec![0u8; BUF];
         let mut left: usize = 64 << 20;
@@ -189,38 +221,44 @@ pub fn start() {
     let listener = match TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, LISTEN_PORT)) {
         Ok(l) => l,
         Err(e) => {
-            log(&format!("egress: cannot listen on 127.0.0.1:{LISTEN_PORT}: {e}; no forwarder"));
+            log(&format!(
+                "egress: cannot listen on 127.0.0.1:{LISTEN_PORT}: {e}; no forwarder"
+            ));
             return;
         }
     };
-    let spawned = std::thread::Builder::new().stack_size(128 * 1024).spawn(move || loop {
-        let client = match listener.accept() {
-            Ok((c, _)) => c,
-            Err(_) => {
-                // Out of descriptors, most likely. Do not spin.
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                continue;
-            }
-        };
-        if RELAYS.load(Ordering::SeqCst) >= MAX_RELAYS {
-            continue; // dropping it closes it
-        }
-        let _ = client.set_nodelay(true);
-        RELAYS.fetch_add(1, Ordering::SeqCst);
-        let started = std::thread::Builder::new().stack_size(128 * 1024).spawn(move || {
-            let _ = std::panic::catch_unwind(move || {
-                // No host listener (a helper without a broker) or a refusal
-                // ends here: the client sees the connection close.
-                if let Ok(host) = dial_host() {
-                    relay(client, host);
+    let spawned = std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(move || loop {
+            let client = match listener.accept() {
+                Ok((c, _)) => c,
+                Err(_) => {
+                    // Out of descriptors, most likely. Do not spin.
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    continue;
                 }
-            });
-            RELAYS.fetch_sub(1, Ordering::SeqCst);
+            };
+            if RELAYS.load(Ordering::SeqCst) >= MAX_RELAYS {
+                continue; // dropping it closes it
+            }
+            let _ = client.set_nodelay(true);
+            RELAYS.fetch_add(1, Ordering::SeqCst);
+            let started = std::thread::Builder::new()
+                .stack_size(128 * 1024)
+                .spawn(move || {
+                    let _ = std::panic::catch_unwind(move || {
+                        // No host listener (a helper without a broker) or a refusal
+                        // ends here: the client sees the connection close.
+                        if let Ok(host) = dial_host() {
+                            relay(client, host);
+                        }
+                    });
+                    RELAYS.fetch_sub(1, Ordering::SeqCst);
+                });
+            if started.is_err() {
+                RELAYS.fetch_sub(1, Ordering::SeqCst);
+            }
         });
-        if started.is_err() {
-            RELAYS.fetch_sub(1, Ordering::SeqCst);
-        }
-    });
     if let Err(e) = spawned {
         log(&format!("egress: cannot start the forwarder thread: {e}"));
     }

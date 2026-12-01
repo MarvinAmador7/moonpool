@@ -31,7 +31,10 @@ pub fn ctx<T>(r: io::Result<T>, what: impl FnOnce() -> String) -> io::Result<T> 
 }
 
 fn clock_ms(clock: libc::clockid_t) -> f64 {
-    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     unsafe { libc::clock_gettime(clock, &mut t) };
     t.tv_sec as f64 * 1e3 + t.tv_nsec as f64 / 1e6
 }
@@ -70,9 +73,17 @@ pub fn mount(
     let data = data.map(cstr).transpose()?;
     let p = |c: &Option<CString>| c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
     let r = unsafe {
-        libc::mount(p(&src), target_c.as_ptr(), p(&fstype), flags, p(&data) as *const libc::c_void)
+        libc::mount(
+            p(&src),
+            target_c.as_ptr(),
+            p(&fstype),
+            flags,
+            p(&data) as *const libc::c_void,
+        )
     };
-    ctx(cvt(r as libc::c_long).map(|_| ()), || format!("mount {target}"))
+    ctx(cvt(r as libc::c_long).map(|_| ()), || {
+        format!("mount {target}")
+    })
 }
 
 pub fn umount(target: &str, flags: libc::c_int) -> io::Result<()> {
@@ -86,16 +97,32 @@ pub const RESOLVE_IN_ROOT: u64 = 0x10;
 
 /// `openat2`. With `RESOLVE_IN_ROOT`, `dir` is the root for the whole
 /// lookup: absolute symlinks and `..` stay inside it, as under chroot.
-pub fn openat2(dir: RawFd, path: &CStr, flags: i32, mode: u32, resolve: u64) -> io::Result<OwnedFd> {
+pub fn openat2(
+    dir: RawFd,
+    path: &CStr,
+    flags: i32,
+    mode: u32,
+    resolve: u64,
+) -> io::Result<OwnedFd> {
     #[repr(C)]
     struct OpenHow {
         flags: u64,
         mode: u64,
         resolve: u64,
     }
-    let how = OpenHow { flags: (flags | libc::O_CLOEXEC) as u64, mode: mode as u64, resolve };
+    let how = OpenHow {
+        flags: (flags | libc::O_CLOEXEC) as u64,
+        mode: mode as u64,
+        resolve,
+    };
     let r = unsafe {
-        libc::syscall(libc::SYS_openat2, dir, path.as_ptr(), &how as *const OpenHow, std::mem::size_of::<OpenHow>())
+        libc::syscall(
+            libc::SYS_openat2,
+            dir,
+            path.as_ptr(),
+            &how as *const OpenHow,
+            std::mem::size_of::<OpenHow>(),
+        )
     };
     cvt(r).map(|fd| unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
 }
@@ -113,7 +140,10 @@ pub fn fstat(fd: RawFd) -> io::Result<libc::stat> {
 
 pub fn fstatat(dir: RawFd, name: &CStr) -> io::Result<libc::stat> {
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    cvt(unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } as libc::c_long)?;
+    cvt(
+        unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }
+            as libc::c_long,
+    )?;
     Ok(st)
 }
 

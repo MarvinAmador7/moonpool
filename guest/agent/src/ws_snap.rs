@@ -124,7 +124,10 @@ struct Table {
     next_id: u64,
 }
 
-static TABLE: Mutex<Table> = Mutex::new(Table { list: Vec::new(), next_id: 1 });
+static TABLE: Mutex<Table> = Mutex::new(Table {
+    list: Vec::new(),
+    next_id: 1,
+});
 
 fn table() -> MutexGuard<'static, Table> {
     TABLE.lock().unwrap_or_else(|e| e.into_inner())
@@ -148,7 +151,9 @@ struct Tree {
 
 impl Tree {
     fn open(root: PathBuf) -> io::Result<Tree> {
-        let fd = sys::ctx(btrfs::open_dir(&root), || format!("open {}", root.display()))?;
+        let fd = sys::ctx(btrfs::open_dir(&root), || {
+            format!("open {}", root.display())
+        })?;
         Ok(Tree { root, fd })
     }
     fn at(&self, rel: &Path) -> PathBuf {
@@ -202,12 +207,20 @@ impl Delta {
             self.over = true;
             return;
         }
-        self.changes.push(Raw { path, kind, bytes, fmt, same_ino });
+        self.changes.push(Raw {
+            path,
+            kind,
+            bytes,
+            fmt,
+            same_ino,
+        });
     }
 
     /// `rel` exists only in the newer tree: it and everything in it was added.
     fn added(&mut self, newer: &Tree, rel: PathBuf) {
-        let Ok(st) = sys::lstat(&newer.at(&rel)) else { return };
+        let Ok(st) = sys::lstat(&newer.at(&rel)) else {
+            return;
+        };
         self.push(rel.clone(), ChangeKind::Added, Some(&st), false);
         if sys::is_dir(&st) && !self.over {
             let mut names: Vec<_> = listing(&newer.at(&rel)).into_keys().collect();
@@ -221,7 +234,9 @@ impl Delta {
     /// The two trees have different inodes at `rel`: compare what they show.
     fn compare(&mut self, newer: &Tree, older: &Tree, rel: PathBuf) {
         let (a, b) = (newer.at(&rel), older.at(&rel));
-        let (Ok(sa), Ok(sb)) = (sys::lstat(&a), sys::lstat(&b)) else { return };
+        let (Ok(sa), Ok(sb)) = (sys::lstat(&a), sys::lstat(&b)) else {
+            return;
+        };
         if tree::fmt(&sa) != tree::fmt(&sb) {
             self.push(rel.clone(), ChangeKind::Modified, Some(&sa), false);
             if sys::is_dir(&sa) {
@@ -254,7 +269,15 @@ impl Delta {
     }
 
     /// An inode that both trees have at `rel` and that was written since.
-    fn same_inode(&mut self, newer: &Tree, older: &Tree, rel: PathBuf, sa: &libc::stat, sb: &libc::stat, t: &Touched) {
+    fn same_inode(
+        &mut self,
+        newer: &Tree,
+        older: &Tree,
+        rel: PathBuf,
+        sa: &libc::stat,
+        sb: &libc::stat,
+        t: &Touched,
+    ) {
         if sys::is_dir(sa) {
             self.names(newer, older, &rel);
             self.dirs.push(rel);
@@ -272,30 +295,40 @@ impl Delta {
 /// What differs between `newer` and `older`, where `older` is a snapshot of
 /// an earlier state of the same subvolume, made in transaction `since`.
 fn delta(newer: &Tree, older: &Tree, since: u64) -> io::Result<Delta> {
-    delta_within(newer, older, since, usize::MAX)?.ok_or_else(|| io::Error::other("unbounded search stopped"))
+    delta_within(newer, older, since, usize::MAX)?
+        .ok_or_else(|| io::Error::other("unbounded search stopped"))
 }
 
 /// As `delta`, but `None` when more than `limit` inodes were written since
 /// or more than `limit` entries changed: the cost of the answer is then
 /// bounded by `limit`.
 fn delta_within(newer: &Tree, older: &Tree, since: u64, limit: usize) -> io::Result<Option<Delta>> {
-    let Some(touched) = btrfs::touched_since(newer.fd.as_raw_fd(), since, limit)? else { return Ok(None) };
+    let Some(touched) = btrfs::touched_since(newer.fd.as_raw_fd(), since, limit)? else {
+        return Ok(None);
+    };
     let touched: Vec<(u64, Touched)> = touched.into_iter().collect();
     let part = |inodes: &[(u64, Touched)]| {
-        let mut d = Delta { cap: if limit == usize::MAX { 0 } else { limit }, ..Delta::default() };
+        let mut d = Delta {
+            cap: if limit == usize::MAX { 0 } else { limit },
+            ..Delta::default()
+        };
         for (ino, t) in inodes {
             if d.over {
                 break;
             }
             for rel in btrfs::paths_of(newer.fd.as_raw_fd(), *ino) {
                 // Gone again, or the name now holds another inode: skip.
-                let Ok(sa) = sys::lstat(&newer.at(&rel)) else { continue };
+                let Ok(sa) = sys::lstat(&newer.at(&rel)) else {
+                    continue;
+                };
                 if sa.st_ino != *ino {
                     continue;
                 }
                 // The older tree lacks the name or has another inode there: the
                 // directory above changed too, and reports it.
-                let Ok(sb) = sys::lstat(&older.at(&rel)) else { continue };
+                let Ok(sb) = sys::lstat(&older.at(&rel)) else {
+                    continue;
+                };
                 if sb.st_ino != *ino || tree::fmt(&sa) != tree::fmt(&sb) {
                     continue;
                 }
@@ -306,8 +339,17 @@ fn delta_within(newer: &Tree, older: &Tree, since: u64, limit: usize) -> io::Res
     };
     // Each inode costs a path lookup and two stats; a large set (a reinstall
     // of node_modules touches every file in it) is split over the CPUs.
-    let workers = if touched.len() < 4096 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(8) };
-    let mut d = Delta { touched: touched.len(), ..Delta::default() };
+    let workers = if touched.len() < 4096 {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(8)
+    };
+    let mut d = Delta {
+        touched: touched.len(),
+        ..Delta::default()
+    };
     if workers == 1 {
         let one = part(&touched);
         d.over = one.over;
@@ -315,7 +357,10 @@ fn delta_within(newer: &Tree, older: &Tree, since: u64, limit: usize) -> io::Res
         d.dirs = one.dirs;
     } else {
         let parts: Vec<Option<Delta>> = std::thread::scope(|s| {
-            let hs: Vec<_> = touched.chunks(touched.len().div_ceil(workers)).map(|c| s.spawn(|| part(c))).collect();
+            let hs: Vec<_> = touched
+                .chunks(touched.len().div_ceil(workers))
+                .map(|c| s.spawn(|| part(c)))
+                .collect();
             hs.into_iter().map(|h| h.join().ok()).collect()
         });
         if parts.iter().any(|p| p.is_none()) {
@@ -396,7 +441,10 @@ impl Restore<'_> {
 fn revert(live: &Tree, snap: &Tree) -> io::Result<Counts> {
     btrfs::syncfs(live.fd.as_raw_fd())?;
     let d = delta(live, snap, btrfs::created_at(snap.fd.as_raw_fd())?)?;
-    let mut counts = Counts { touched: d.touched, ..Counts::default() };
+    let mut counts = Counts {
+        touched: d.touched,
+        ..Counts::default()
+    };
     let mut restore: Vec<&Path> = Vec::new();
     let mut in_place: Vec<&Path> = Vec::new();
     let mut parents: BTreeSet<&Path> = d.dirs.iter().map(|p| p.as_path()).collect();
@@ -423,7 +471,12 @@ fn revert(live: &Tree, snap: &Tree) -> io::Result<Counts> {
         }
     }
     // 2. Recreate what the snapshot has and the live tree lost, parents first.
-    let mut r = Restore { live, snap, made: HashMap::new(), counts: &mut counts };
+    let mut r = Restore {
+        live,
+        snap,
+        made: HashMap::new(),
+        counts: &mut counts,
+    };
     for rel in restore {
         match r.entry(rel) {
             Ok(()) => {}
@@ -469,7 +522,9 @@ fn ballast_ensure() {
     if fs::metadata(&path).is_ok_and(|m| m.len() == BALLAST) {
         return;
     }
-    let Ok(dir) = btrfs::open_dir(Path::new(STORE)) else { return };
+    let Ok(dir) = btrfs::open_dir(Path::new(STORE)) else {
+        return;
+    };
     if btrfs::available(dir.as_raw_fd()) < MIN_FREE + BALLAST {
         return;
     }
@@ -499,7 +554,9 @@ fn with_room<T>(what: &str, mut f: impl FnMut() -> io::Result<T>) -> io::Result<
         match f() {
             Err(e) if enospc(&e) && tries < 20 => {
                 tries += 1;
-                crate::log(&format!("ws: {what}: no space ({e}); making room, try {tries}"));
+                crate::log(&format!(
+                    "ws: {what}: no space ({e}); making room, try {tries}"
+                ));
                 ballast_release();
                 if let Ok(dir) = btrfs::open_dir(Path::new(STORE)) {
                     let _ = btrfs::syncfs(dir.as_raw_fd());
@@ -525,7 +582,13 @@ impl Ws {
     }
     /// The workspace directory inside its volume: empty when they are the same.
     fn scope(&self) -> &Path {
-        Path::new(self.meta.path.strip_prefix(&self.meta.volume).unwrap_or("").trim_start_matches('/'))
+        Path::new(
+            self.meta
+                .path
+                .strip_prefix(&self.meta.volume)
+                .unwrap_or("")
+                .trim_start_matches('/'),
+        )
     }
 
     fn tx(&self, id: u64) -> Option<&Tx> {
@@ -535,7 +598,12 @@ impl Ws {
         self.meta.txs.iter_mut().find(|t| t.id == id)
     }
     fn head(&self) -> &Tx {
-        self.tx(self.meta.head).unwrap_or_else(|| self.meta.txs.last().expect("a workspace has a root transaction"))
+        self.tx(self.meta.head).unwrap_or_else(|| {
+            self.meta
+                .txs
+                .last()
+                .expect("a workspace has a root transaction")
+        })
     }
     fn is_live(t: &Tx) -> bool {
         t.state == TxState::Open && t.snap.is_some()
@@ -557,7 +625,10 @@ impl Ws {
 
     /// The open transactions from the head down to the root, head first.
     fn trunk(&self) -> Vec<&Tx> {
-        self.lineage(self.meta.head).into_iter().filter(|t| Ws::is_live(t) && t.kind == TxKind::Tx).collect()
+        self.lineage(self.meta.head)
+            .into_iter()
+            .filter(|t| Ws::is_live(t) && t.kind == TxKind::Tx)
+            .collect()
     }
 
     fn find(&self, r: &TxRef) -> R<&Tx> {
@@ -573,8 +644,13 @@ impl Ws {
                 .or_else(|| self.meta.txs.iter().rev().find(|t| &t.name == n)),
         };
         found.ok_or_else(|| {
-            let live: Vec<String> =
-                self.meta.txs.iter().filter(|t| Ws::is_live(t)).map(|t| format!("{} '{}'", t.id, t.name)).collect();
+            let live: Vec<String> = self
+                .meta
+                .txs
+                .iter()
+                .filter(|t| Ws::is_live(t))
+                .map(|t| format!("{} '{}'", t.id, t.name))
+                .collect();
             Fail::not_found(format!(
                 "workspace {} has no transaction {}; live ones: {}. ws.log lists all of them",
                 self.meta.id,
@@ -588,21 +664,30 @@ impl Ws {
     }
 
     fn save(&self) -> io::Result<()> {
-        tree::write_durable(&self.dir.join("meta.json"), &serde_json::to_vec(&self.meta).map_err(io::Error::other)?)
+        tree::write_durable(
+            &self.dir.join("meta.json"),
+            &serde_json::to_vec(&self.meta).map_err(io::Error::other)?,
+        )
     }
 
     fn take_snapshot(&self, of: &Tree, name: &str, readonly: bool) -> io::Result<()> {
         let parent = btrfs::open_dir(&self.snaps())?;
-        sys::ctx(btrfs::snapshot(of.fd.as_raw_fd(), parent.as_raw_fd(), name, readonly), || {
-            format!("snapshot {} as {name}", of.root.display())
-        })
+        sys::ctx(
+            btrfs::snapshot(of.fd.as_raw_fd(), parent.as_raw_fd(), name, readonly),
+            || format!("snapshot {} as {name}", of.root.display()),
+        )
     }
 
     fn drop_snapshot(&self, name: &str) {
-        let Ok(parent) = btrfs::open_dir(&self.snaps()) else { return };
+        let Ok(parent) = btrfs::open_dir(&self.snaps()) else {
+            return;
+        };
         if let Err(e) = btrfs::subvol_delete(parent.as_raw_fd(), name) {
             if e.raw_os_error() != Some(libc::ENOENT) {
-                crate::log(&format!("ws {}: cannot delete snapshot {name}: {e}", self.meta.id));
+                crate::log(&format!(
+                    "ws {}: cannot delete snapshot {name}: {e}",
+                    self.meta.id
+                ));
             }
         }
     }
@@ -614,7 +699,9 @@ impl Ws {
             wanted.extend(t.snap.as_deref());
             wanted.extend(t.group.as_deref());
         }
-        let Ok(rd) = fs::read_dir(self.snaps()) else { return };
+        let Ok(rd) = fs::read_dir(self.snaps()) else {
+            return;
+        };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if !wanted.contains(name.as_str()) {
@@ -624,7 +711,10 @@ impl Ws {
     }
 
     fn room(&self) -> R<()> {
-        let free = self.live().map(|t| btrfs::available(t.fd.as_raw_fd())).unwrap_or(0);
+        let free = self
+            .live()
+            .map(|t| btrfs::available(t.fd.as_raw_fd()))
+            .unwrap_or(0);
         if free < MIN_FREE {
             return Err(Fail::new(
                 "noSpace",
@@ -644,10 +734,17 @@ impl Ws {
     fn span(&self, t: &Tx) -> io::Result<(Tree, Tree)> {
         let gone = || io::Error::other("the transaction has no snapshot");
         match t.kind {
-            TxKind::Branch => Ok((self.snap(t.snap.as_deref().ok_or_else(gone)?)?, self.snap(t.group.as_deref().ok_or_else(gone)?)?)),
+            TxKind::Branch => Ok((
+                self.snap(t.snap.as_deref().ok_or_else(gone)?)?,
+                self.snap(t.group.as_deref().ok_or_else(gone)?)?,
+            )),
             TxKind::Tx => {
                 let trunk = self.trunk();
-                let inner = trunk.iter().position(|x| x.id == t.id).and_then(|i| i.checked_sub(1)).map(|i| trunk[i]);
+                let inner = trunk
+                    .iter()
+                    .position(|x| x.id == t.id)
+                    .and_then(|i| i.checked_sub(1))
+                    .map(|i| trunk[i]);
                 let newer = match inner.and_then(|c| c.snap.as_deref()) {
                     Some(s) => self.snap(s)?,
                     None => self.live()?,
@@ -670,7 +767,13 @@ impl Ws {
                     return None;
                 }
                 let src = (c.kind != ChangeKind::Deleted).then(|| newer.at(&c.path));
-                Some(Entry { path, kind: c.kind, bytes: c.bytes, src, fmt: c.fmt })
+                Some(Entry {
+                    path,
+                    kind: c.kind,
+                    bytes: c.bytes,
+                    src,
+                    fmt: c.fmt,
+                })
             })
             .collect())
     }
@@ -682,7 +785,11 @@ impl Ws {
         }
         let count = || -> io::Result<u64> {
             let (newer, older) = self.span(t)?;
-            Ok(self.changes(&newer, &older)?.iter().filter(|e| e.fmt != libc::S_IFDIR).count() as u64)
+            Ok(self
+                .changes(&newer, &older)?
+                .iter()
+                .filter(|e| e.fmt != libc::S_IFDIR)
+                .count() as u64)
         };
         count().unwrap_or(t.changed)
     }
@@ -695,9 +802,25 @@ impl Ws {
             return Some(t.changed);
         }
         let (newer, older) = self.span(t).ok()?;
-        let d = delta_within(&newer, &older, btrfs::created_at(older.fd.as_raw_fd()).ok()?, limit).ok()??;
+        let d = delta_within(
+            &newer,
+            &older,
+            btrfs::created_at(older.fd.as_raw_fd()).ok()?,
+            limit,
+        )
+        .ok()??;
         let scope = self.scope();
-        Some(d.changes.iter().filter(|c| c.fmt != libc::S_IFDIR && c.path.strip_prefix(scope).is_ok_and(|p| !p.as_os_str().is_empty())).count() as u64)
+        Some(
+            d.changes
+                .iter()
+                .filter(|c| {
+                    c.fmt != libc::S_IFDIR
+                        && c.path
+                            .strip_prefix(scope)
+                            .is_ok_and(|p| !p.as_os_str().is_empty())
+                })
+                .count() as u64,
+        )
     }
 
     fn sync(&self) {
@@ -707,23 +830,57 @@ impl Ws {
     }
 
     fn info(&self, t: &Tx) -> TxInfo {
-        TxInfo { id: t.id, name: t.name.clone(), parent: t.parent, at: t.at, changed: self.changed_of(t), kind: t.kind, state: t.state }
+        TxInfo {
+            id: t.id,
+            name: t.name.clone(),
+            parent: t.parent,
+            at: t.at,
+            changed: self.changed_of(t),
+            kind: t.kind,
+            state: t.state,
+        }
     }
 
-    fn new_tx(&mut self, name: Option<String>, parent: Option<u64>, kind: TxKind, snap: String, group: Option<String>, cpus_each: Option<f64>) -> u64 {
+    fn new_tx(
+        &mut self,
+        name: Option<String>,
+        parent: Option<u64>,
+        kind: TxKind,
+        snap: String,
+        group: Option<String>,
+        cpus_each: Option<f64>,
+    ) -> u64 {
         let id = self.meta.next_tx;
         self.meta.next_tx += 1;
-        let name = name.filter(|n| !n.is_empty()).unwrap_or_else(|| match kind {
-            TxKind::Tx => format!("tx-{id}"),
-            TxKind::Branch => format!("branch-{id}"),
+        let name = name
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| match kind {
+                TxKind::Tx => format!("tx-{id}"),
+                TxKind::Branch => format!("branch-{id}"),
+            });
+        self.meta.txs.push(Tx {
+            id,
+            name,
+            parent,
+            at: sys::wall_ms(),
+            kind,
+            state: TxState::Open,
+            snap: Some(snap),
+            group,
+            cpus_each,
+            changed: 0,
         });
-        self.meta.txs.push(Tx { id, name, parent, at: sys::wall_ms(), kind, state: TxState::Open, snap: Some(snap), group, cpus_each, changed: 0 });
         id
     }
 
     /// Everything live that was begun inside `t`, `t` included.
     fn inside(&self, t: u64) -> Vec<Tx> {
-        self.meta.txs.iter().filter(|x| Ws::is_live(x) && self.lineage(x.id).iter().any(|a| a.id == t)).cloned().collect()
+        self.meta
+            .txs
+            .iter()
+            .filter(|x| Ws::is_live(x) && self.lineage(x.id).iter().any(|a| a.id == t))
+            .cloned()
+            .collect()
     }
 
     /// Reverts the live tree to the snapshot of transaction `to` and closes
@@ -765,7 +922,12 @@ impl Ws {
             }
         }
         for g in groups {
-            if !self.meta.txs.iter().any(|t| Ws::is_live(t) && t.group.as_deref() == Some(g.as_str())) {
+            if !self
+                .meta
+                .txs
+                .iter()
+                .any(|t| Ws::is_live(t) && t.group.as_deref() == Some(g.as_str()))
+            {
                 self.drop_snapshot(&g);
             }
         }
@@ -773,7 +935,9 @@ impl Ws {
             self.meta.head = match (target.parent, target.snap) {
                 (Some(parent), _) => parent,
                 // Undoing the root: start again from the same base snapshot.
-                (None, Some(snap)) => self.new_tx(Some("open".into()), None, TxKind::Tx, snap, None, None),
+                (None, Some(snap)) => {
+                    self.new_tx(Some("open".into()), None, TxKind::Tx, snap, None, None)
+                }
                 (None, None) => self.meta.head,
             };
         }
@@ -792,11 +956,15 @@ impl Ws {
 /// checkout. Git is the durable history (SPEC §3.5); nothing else is hashed.
 fn base_name(base: &str) -> String {
     let read = |p: &str| sys::read_trim(format!("{base}/.git/{p}"));
-    let Some(head) = read("HEAD") else { return "none".into() };
+    let Some(head) = read("HEAD") else {
+        return "none".into();
+    };
     let sha = match head.strip_prefix("ref: ") {
         None => Some(head.clone()),
         Some(r) => read(r).or_else(|| {
-            read("packed-refs")?.lines().find_map(|l| l.strip_suffix(r).map(|s| s.trim().to_string()))
+            read("packed-refs")?
+                .lines()
+                .find_map(|l| l.strip_suffix(r).map(|s| s.trim().to_string()))
         }),
     };
     match sha {
@@ -811,16 +979,36 @@ fn base_name(base: &str) -> String {
 /// does not name.
 pub fn reopen_all() {
     let _ = fs::create_dir_all(format!("{STORE}/ws"));
-    let Ok(rd) = fs::read_dir(format!("{STORE}/ws")) else { return };
+    let Ok(rd) = fs::read_dir(format!("{STORE}/ws")) else {
+        return;
+    };
     let mut t = table();
     for e in rd.flatten() {
         let dir = e.path();
-        let meta: Meta = match fs::read(dir.join("meta.json")).map_err(io::Error::other).and_then(|b| serde_json::from_slice(&b).map_err(io::Error::other)) {
+        let meta: Meta = match fs::read(dir.join("meta.json"))
+            .map_err(io::Error::other)
+            .and_then(|b| serde_json::from_slice(&b).map_err(io::Error::other))
+        {
             Ok(m) => m,
             Err(err) => {
                 // Never finished being opened: it has no log, so nothing refers to it.
-                crate::log(&format!("ws: {} has no readable log ({err}); removing it", dir.display()));
-                let ws = Ws { meta: Meta { id: String::new(), path: String::new(), volume: String::new(), base: String::new(), head: 0, next_tx: 1, txs: Vec::new(), rolling_back: None }, dir: dir.clone() };
+                crate::log(&format!(
+                    "ws: {} has no readable log ({err}); removing it",
+                    dir.display()
+                ));
+                let ws = Ws {
+                    meta: Meta {
+                        id: String::new(),
+                        path: String::new(),
+                        volume: String::new(),
+                        base: String::new(),
+                        head: 0,
+                        next_tx: 1,
+                        txs: Vec::new(),
+                        rolling_back: None,
+                    },
+                    dir: dir.clone(),
+                };
                 ws.drop_orphans();
                 let _ = fs::remove_dir_all(&dir);
                 continue;
@@ -828,13 +1016,24 @@ pub fn reopen_all() {
         };
         let mut ws = Ws { meta, dir };
         if let Some(to) = ws.meta.rolling_back {
-            crate::log(&format!("ws {}: finishing the rollback of transaction {to} that was interrupted", ws.meta.id));
+            crate::log(&format!(
+                "ws {}: finishing the rollback of transaction {to} that was interrupted",
+                ws.meta.id
+            ));
             if let Err(e) = ws.finish_rollback(to, &HashMap::new()) {
-                crate::log(&format!("ws {}: cannot finish the rollback: {e}", ws.meta.id));
+                crate::log(&format!(
+                    "ws {}: cannot finish the rollback: {e}",
+                    ws.meta.id
+                ));
             }
         }
         ws.drop_orphans();
-        if let Some(n) = ws.meta.id.strip_prefix('w').and_then(|n| n.parse::<u64>().ok()) {
+        if let Some(n) = ws
+            .meta
+            .id
+            .strip_prefix('w')
+            .and_then(|n| n.parse::<u64>().ok())
+        {
             t.next_id = t.next_id.max(n + 1);
         }
         t.list.push(ws);
@@ -846,11 +1045,15 @@ pub fn reopen_all() {
 
 fn normalize(path: &str) -> R<String> {
     if !path.starts_with('/') {
-        return Err(Fail::bad(format!("workspace path '{path}' must be absolute, e.g. /work/repo")));
+        return Err(Fail::bad(format!(
+            "workspace path '{path}' must be absolute, e.g. /work/repo"
+        )));
     }
     let parts = files::components(path)?;
     if parts.is_empty() {
-        return Err(Fail::bad("the root directory cannot be a workspace; give a directory such as /work/repo"));
+        return Err(Fail::bad(
+            "the root directory cannot be a workspace; give a directory such as /work/repo",
+        ));
     }
     Ok(format!("/{}", parts.join("/")))
 }
@@ -865,7 +1068,9 @@ fn volume_of(path: &str) -> Option<String> {
     let mut cur = path.to_string();
     while !cur.is_empty() {
         // A part that does not exist yet is in the subvolume of the nearest part that does.
-        if sys::lstat(Path::new(&format!("{ROOT}{cur}"))).is_ok_and(|st| st.st_ino == btrfs::SUBVOL_ROOT_INO) {
+        if sys::lstat(Path::new(&format!("{ROOT}{cur}")))
+            .is_ok_and(|st| st.st_ino == btrfs::SUBVOL_ROOT_INO)
+        {
             return Some(cur);
         }
         cur.truncate(cur.rfind('/')?);
@@ -884,7 +1089,11 @@ fn clone_children(src: &Path, dst: &Path, links: &mut HashMap<u64, PathBuf>) -> 
             fs::create_dir(&d)?;
             clone_children(&s, &d, links)?;
             tree::copy_meta(&st, &d, Some(&s))?;
-        } else if st.st_nlink > 1 && links.get(&st.st_ino).is_some_and(|first| fs::hard_link(first, &d).is_ok()) {
+        } else if st.st_nlink > 1
+            && links
+                .get(&st.st_ino)
+                .is_some_and(|first| fs::hard_link(first, &d).is_ok())
+        {
         } else {
             tree::clone_new(&s, &d, &st)?;
             if st.st_nlink > 1 {
@@ -901,17 +1110,25 @@ fn clone_children(src: &Path, dst: &Path, links: &mut HashMap<u64, PathBuf>) -> 
 fn make_volume(path: &str) -> R<()> {
     let root = files::root_fd()?;
     let parts = files::components(path)?;
-    let (name, up) = parts.split_last().ok_or_else(|| Fail::bad("the root directory cannot be a workspace"))?;
+    let (name, up) = parts
+        .split_last()
+        .ok_or_else(|| Fail::bad("the root directory cannot be a workspace"))?;
     let parent_fd = files::ensure_dir(root.as_raw_fd(), up)?;
     let parent = PathBuf::from(sys::fd_path(parent_fd.as_raw_fd())?);
     let parent_dir = btrfs::open_dir(&parent)?;
     if !btrfs::is_btrfs(parent_dir.as_raw_fd()) {
-        return Err(Fail::bad(format!("{path} is not on the root disk; a workspace is a directory on it")));
+        return Err(Fail::bad(format!(
+            "{path} is not on the root disk; a workspace is a directory on it"
+        )));
     }
     let full = parent.join(name);
     let old = match sys::lstat(&full) {
         Ok(st) if sys::is_dir(&st) => Some(st),
-        Ok(_) => return Err(Fail::bad(format!("{path} is not a directory; a workspace is a directory"))),
+        Ok(_) => {
+            return Err(Fail::bad(format!(
+                "{path} is not a directory; a workspace is a directory"
+            )))
+        }
         Err(_) => None,
     };
     let fresh = format!(".{name}.mp-new");
@@ -923,7 +1140,13 @@ fn make_volume(path: &str) -> R<()> {
             None => {
                 // A new, empty workspace, owned by the default exec user.
                 let c = sys::cpath(&fresh_path)?;
-                unsafe { libc::chown(c.as_ptr(), crate::user::DEFAULT_UID, crate::user::DEFAULT_UID) };
+                unsafe {
+                    libc::chown(
+                        c.as_ptr(),
+                        crate::user::DEFAULT_UID,
+                        crate::user::DEFAULT_UID,
+                    )
+                };
                 fs::rename(&fresh_path, &full)
             }
             Some(st) => {
@@ -946,7 +1169,10 @@ fn make_volume(path: &str) -> R<()> {
     if let Err(e) = built {
         let _ = tree::remove(&fresh_path);
         let _ = btrfs::subvol_delete(parent_dir.as_raw_fd(), &fresh);
-        return Err(Fail::new("io", format!("cannot make {path} a subvolume: {e}")));
+        return Err(Fail::new(
+            "io",
+            format!("cannot make {path} a subvolume: {e}"),
+        ));
     }
     Ok(())
 }
@@ -972,20 +1198,26 @@ pub fn open(path: &str, t0: f64) -> R<Value> {
         let real = sys::fd_path(fd.as_raw_fd())?;
         match real.strip_prefix(ROOT) {
             Some(p) if p.starts_with('/') => Ok(p.to_string()),
-            _ => Err(io::Error::other(format!("{want} resolves outside the root filesystem"))),
+            _ => Err(io::Error::other(format!(
+                "{want} resolves outside the root filesystem"
+            ))),
         }
     };
     let mut path = match resolve() {
         Ok(p) => p,
         Err(e) if e.raw_os_error() == Some(libc::ENOENT) => want.clone(),
         Err(e) if e.raw_os_error() == Some(libc::ENOTDIR) => {
-            return Err(Fail::bad(format!("{want} is not a directory; a workspace is a directory")))
+            return Err(Fail::bad(format!(
+                "{want} is not a directory; a workspace is a directory"
+            )))
         }
         Err(e) => return Err(Fail::new("io", format!("cannot open {want}: {e}"))),
     };
     for reserved in ["/.moonpool", "/proc", "/sys", "/dev", "/run"] {
         if nested(&path, reserved) && path.len() >= reserved.len() {
-            return Err(Fail::bad(format!("{path} is inside {reserved}, which cannot hold a workspace")));
+            return Err(Fail::bad(format!(
+                "{path} is inside {reserved}, which cannot hold a workspace"
+            )));
         }
     }
     if let Some(ws) = t.list.iter().find(|w| w.meta.path == path) {
@@ -997,8 +1229,15 @@ pub fn open(path: &str, t0: f64) -> R<Value> {
                 // A new, empty workspace inside an existing subvolume, owned by the default exec user.
                 let dir = files::ensure_dir(root.as_raw_fd(), &files::components(&path)?)?;
                 let c = sys::cstr(format!("/proc/self/fd/{}", dir.as_raw_fd()))?;
-                unsafe { libc::chown(c.as_ptr(), crate::user::DEFAULT_UID, crate::user::DEFAULT_UID) };
-                path = resolve().map_err(|e| Fail::new("io", format!("cannot open {want}: {e}")))?;
+                unsafe {
+                    libc::chown(
+                        c.as_ptr(),
+                        crate::user::DEFAULT_UID,
+                        crate::user::DEFAULT_UID,
+                    )
+                };
+                path =
+                    resolve().map_err(|e| Fail::new("io", format!("cannot open {want}: {e}")))?;
             }
             v
         }
@@ -1021,18 +1260,40 @@ pub fn open(path: &str, t0: f64) -> R<Value> {
     t.next_id += 1;
     let dir = PathBuf::from(format!("{STORE}/ws/{id}"));
     let base = base_name(&format!("{ROOT}{path}"));
-    let mut ws = Ws { meta: Meta { id, path, volume, base, head: 0, next_tx: 1, txs: Vec::new(), rolling_back: None }, dir };
+    let mut ws = Ws {
+        meta: Meta {
+            id,
+            path,
+            volume,
+            base,
+            head: 0,
+            next_tx: 1,
+            txs: Vec::new(),
+            rolling_back: None,
+        },
+        dir,
+    };
     let setup = (|| -> io::Result<()> {
         fs::create_dir_all(ws.snaps())?;
         ballast_ensure();
         ws.take_snapshot(&ws.live()?, "t1", true)?;
-        ws.meta.head = ws.new_tx(Some("open".into()), None, TxKind::Tx, "t1".into(), None, None);
+        ws.meta.head = ws.new_tx(
+            Some("open".into()),
+            None,
+            TxKind::Tx,
+            "t1".into(),
+            None,
+            None,
+        );
         ws.save()
     })();
     if let Err(e) = setup {
         ws.drop_snapshot("t1");
         let _ = fs::remove_dir_all(&ws.dir);
-        return Err(Fail::new(if enospc(&e) { "noSpace" } else { "io" }, format!("cannot set up a workspace at {}: {e}", ws.meta.path)));
+        return Err(Fail::new(
+            if enospc(&e) { "noSpace" } else { "io" },
+            format!("cannot set up a workspace at {}: {e}", ws.meta.path),
+        ));
     }
     let v = reply(&ws, true, t0);
     t.list.push(ws);
@@ -1041,11 +1302,19 @@ pub fn open(path: &str, t0: f64) -> R<Value> {
 
 fn with<T>(id: &str, f: impl FnOnce(&mut Ws) -> R<T>) -> R<T> {
     let mut t = table();
-    let known: Vec<String> = t.list.iter().map(|w| format!("{} ({})", w.meta.id, w.meta.path)).collect();
+    let known: Vec<String> = t
+        .list
+        .iter()
+        .map(|w| format!("{} ({})", w.meta.id, w.meta.path))
+        .collect();
     let Some(ws) = t.list.iter_mut().find(|w| w.meta.id == id) else {
         return Err(Fail::not_found(format!(
             "no workspace '{id}'; open one with ws.open {{path}}. Open now: {}",
-            if known.is_empty() { "none".into() } else { known.join(", ") }
+            if known.is_empty() {
+                "none".into()
+            } else {
+                known.join(", ")
+            }
         )));
     };
     f(ws)
@@ -1064,14 +1333,24 @@ pub fn begin(p: &WsParams, t0: f64) -> R<Value> {
         let parent = ws.meta.head;
         let snap = format!("t{}", ws.meta.next_tx);
         ws.take_snapshot(&ws.live()?, &snap, true)?;
-        let id = ws.new_tx(p.name.clone(), Some(parent), TxKind::Tx, snap.clone(), None, None);
+        let id = ws.new_tx(
+            p.name.clone(),
+            Some(parent),
+            TxKind::Tx,
+            snap.clone(),
+            None,
+            None,
+        );
         ws.meta.head = id;
         if let Err(e) = ws.save() {
             ws.meta.txs.pop();
             ws.meta.head = parent;
             ws.meta.next_tx = id;
             ws.drop_snapshot(&snap);
-            return Err(Fail::new(if enospc(&e) { "noSpace" } else { "io" }, format!("cannot record the transaction: {e}")));
+            return Err(Fail::new(
+                if enospc(&e) { "noSpace" } else { "io" },
+                format!("cannot record the transaction: {e}"),
+            ));
         }
         let name = ws.head().name.clone();
         Ok(json!({ "tx": id, "name": name, "parent": parent, "ms": ms_since(t0) }))
@@ -1093,7 +1372,10 @@ pub fn commit(p: &WsParams, t0: f64) -> R<Value> {
             )));
         }
         if t.state != TxState::Open {
-            return Err(Fail::state(format!("transaction {} '{}' is already {:?}", t.id, t.name, t.state).to_lowercase()));
+            return Err(Fail::state(
+                format!("transaction {} '{}' is already {:?}", t.id, t.name, t.state)
+                    .to_lowercase(),
+            ));
         }
         if t.id != ws.meta.head {
             let head = ws.head();
@@ -1125,8 +1407,10 @@ pub fn commit(p: &WsParams, t0: f64) -> R<Value> {
             with_room("write the log", || ws.save())?;
         }
         ws.drop_snapshot(&snap);
-        Ok(json!({ "tx": t.id, "name": t.name, "flattened": true, "head": ws.meta.head,
-                   "changed": changed, "ms": ms_since(t0) }))
+        Ok(
+            json!({ "tx": t.id, "name": t.name, "flattened": true, "head": ws.meta.head,
+                   "changed": changed, "ms": ms_since(t0) }),
+        )
     })
 }
 
@@ -1143,9 +1427,16 @@ pub fn rollback(p: &WsParams, t0: f64) -> R<Value> {
                 "transaction {} '{}' is {} and has no snapshot left to return to{}",
                 t.id,
                 t.name,
-                if t.state == TxState::Committed { "committed" } else { "already rolled back" },
+                if t.state == TxState::Committed {
+                    "committed"
+                } else {
+                    "already rolled back"
+                },
                 match (t.state, t.parent.and_then(|p| ws.tx(p))) {
-                    (TxState::Committed, Some(p)) => format!("; its changes are part of {} '{}', roll back to that", p.id, p.name),
+                    (TxState::Committed, Some(p)) => format!(
+                        "; its changes are part of {} '{}', roll back to that",
+                        p.id, p.name
+                    ),
                     _ => String::new(),
                 }
             )));
@@ -1178,8 +1469,10 @@ pub fn rollback(p: &WsParams, t0: f64) -> R<Value> {
             .map(|x| json!({ "id": x.id, "name": x.name, "kind": x.kind, "changed": counts.get(&x.id).copied().unwrap_or(0) }))
             .collect();
         let head = ws.head();
-        Ok(json!({ "dropped": list, "head": head.id, "headName": head.name, "pendingDelete": 0,
-                   "undone": done, "ms": ms_since(t0) }))
+        Ok(
+            json!({ "dropped": list, "head": head.id, "headName": head.name, "pendingDelete": 0,
+                   "undone": done, "ms": ms_since(t0) }),
+        )
     })
 }
 
@@ -1187,9 +1480,16 @@ pub fn rollback(p: &WsParams, t0: f64) -> R<Value> {
 /// Each branch is a writable snapshot of the state at this moment.
 pub fn branch(p: &WsParams, t0: f64) -> R<Value> {
     with(&p.ws, |ws| {
-        let count = p.names.as_ref().map(|n| n.len() as u32).or(p.count).unwrap_or(1);
+        let count = p
+            .names
+            .as_ref()
+            .map(|n| n.len() as u32)
+            .or(p.count)
+            .unwrap_or(1);
         if count == 0 || count > MAX_BRANCHES {
-            return Err(Fail::bad(format!("ws.branch count must be 1 to {MAX_BRANCHES}, got {count}")));
+            return Err(Fail::bad(format!(
+                "ws.branch count must be 1 to {MAX_BRANCHES}, got {count}"
+            )));
         }
         if let Some(c) = p.cpus_each {
             if !c.is_finite() || c <= 0.0 {
@@ -1213,18 +1513,32 @@ pub fn branch(p: &WsParams, t0: f64) -> R<Value> {
                 };
                 let snap = format!("b{}", ws.meta.next_tx);
                 ws.take_snapshot(&from, &snap, false)?;
-                let id = ws.new_tx(name, Some(parent), TxKind::Branch, snap, Some(group.clone()), p.cpus_each);
+                let id = ws.new_tx(
+                    name,
+                    Some(parent),
+                    TxKind::Branch,
+                    snap,
+                    Some(group.clone()),
+                    p.cpus_each,
+                );
                 out.push(json!({ "id": id, "name": ws.tx(id).map(|t| t.name.clone()) }));
             }
             ws.save()?;
             Ok(out)
         })();
         match made {
-            Ok(out) => Ok(json!({ "branches": out, "trunk": parent, "parent": parent, "ms": ms_since(t0) })),
+            Ok(out) => Ok(
+                json!({ "branches": out, "trunk": parent, "parent": parent, "ms": ms_since(t0) }),
+            ),
             Err(e) => {
-                ws.meta.txs.retain(|t| t.group.as_deref() != Some(group.as_str()));
+                ws.meta
+                    .txs
+                    .retain(|t| t.group.as_deref() != Some(group.as_str()));
                 ws.drop_orphans();
-                Err(Fail::new(if enospc(&e) { "noSpace" } else { "io" }, format!("cannot make the branches: {e}")))
+                Err(Fail::new(
+                    if enospc(&e) { "noSpace" } else { "io" },
+                    format!("cannot make the branches: {e}"),
+                ))
             }
         }
     })
@@ -1235,8 +1549,10 @@ pub fn log(p: &WsParams, t0: f64) -> R<Value> {
     with(&p.ws, |ws| {
         ws.sync();
         let log: Vec<TxInfo> = ws.meta.txs.iter().map(|t| ws.info(t)).collect();
-        Ok(json!({ "log": log, "head": ws.meta.head, "path": ws.meta.path, "volume": ws.meta.volume,
-                   "base": ws.meta.base, "pendingDelete": 0, "ms": ms_since(t0) }))
+        Ok(
+            json!({ "log": log, "head": ws.meta.head, "path": ws.meta.path, "volume": ws.meta.volume,
+                   "base": ws.meta.base, "pendingDelete": 0, "ms": ms_since(t0) }),
+        )
     })
 }
 
@@ -1254,15 +1570,23 @@ fn trees_for(ws: &Ws, tx: Option<&TxRef>, through: Option<&TxRef>) -> R<(Tree, T
         )));
     }
     let (newer, own) = ws.span(&top)?;
-    let Some(r) = through else { return Ok((newer, own)) };
+    let Some(r) = through else {
+        return Ok((newer, own));
+    };
     let b = ws.find(r)?;
     if b.id == top.id {
         return Ok((newer, own));
     }
     let ancestor = ws.lineage(top.id).iter().any(|x| x.id == b.id);
-    match (ancestor && Ws::is_live(b) && b.kind == TxKind::Tx, b.snap.as_deref()) {
+    match (
+        ancestor && Ws::is_live(b) && b.kind == TxKind::Tx,
+        b.snap.as_deref(),
+    ) {
         (true, Some(s)) => Ok((newer, ws.snap(s)?)),
-        _ => Err(Fail::state(format!("transaction {} '{}' is not a live ancestor of {} '{}'", b.id, b.name, top.id, top.name))),
+        _ => Err(Fail::state(format!(
+            "transaction {} '{}' is not a live ancestor of {} '{}'",
+            b.id, b.name, top.id, top.name
+        ))),
     }
 }
 
@@ -1276,7 +1600,12 @@ fn changes_json(entries: Vec<Entry>, limit: usize) -> Value {
         if list.len() < limit && size < 900_000 {
             let (path, path_bytes) = crate::diff::path_repr(&e.path);
             size += path.len() + 48;
-            list.push(Change { path, kind: e.kind, bytes: e.bytes, path_bytes });
+            list.push(Change {
+                path,
+                kind: e.kind,
+                bytes: e.bytes,
+                path_bytes,
+            });
         }
     }
     let truncated = total as usize > list.len();
@@ -1300,7 +1629,9 @@ pub fn diff(p: &WsParams, t0: f64) -> R<Value> {
 pub fn changed_since(p: &WsParams, t0: f64) -> R<Value> {
     with(&p.ws, |ws| {
         let Some(since) = p.tx.as_ref().or(p.since.as_ref()) else {
-            return Err(Fail::bad("ws.changedSince needs 'tx': the transaction to measure from, by id or name"));
+            return Err(Fail::bad(
+                "ws.changedSince needs 'tx': the transaction to measure from, by id or name",
+            ));
         };
         ws.sync();
         let (newer, older) = trees_for(ws, None, Some(since))?;
@@ -1322,7 +1653,11 @@ pub fn export_entries(p: &WsParams) -> R<(String, Vec<Entry>)> {
         };
         let root = ws.lineage(top).last().map_or(top, |t| t.id);
         // After the root was rolled back, the lineage ends at a closed record: the live root has the base.
-        let root = if ws.tx(root).is_some_and(Ws::is_live) { root } else { ws.trunk().last().map_or(root, |t| t.id) };
+        let root = if ws.tx(root).is_some_and(Ws::is_live) {
+            root
+        } else {
+            ws.trunk().last().map_or(root, |t| t.id)
+        };
         let since = p.since.clone().unwrap_or(TxRef::Id(root));
         ws.sync();
         let (newer, older) = trees_for(ws, p.tx.as_ref(), Some(&since))?;
@@ -1337,10 +1672,18 @@ pub fn apply_target(p: &WsParams) -> R<(String, String)> {
         Some(r) => {
             let b = ws.find(r)?;
             match (b.kind, Ws::is_live(b), b.snap.as_deref()) {
-                (TxKind::Branch, true, Some(s)) => {
-                    Ok((ws.meta.base.clone(), ws.snaps().join(s).join(ws.scope()).to_string_lossy().into_owned()))
-                }
-                _ => Err(Fail::state(format!("{} '{}' is not a live branch", b.id, b.name))),
+                (TxKind::Branch, true, Some(s)) => Ok((
+                    ws.meta.base.clone(),
+                    ws.snaps()
+                        .join(s)
+                        .join(ws.scope())
+                        .to_string_lossy()
+                        .into_owned(),
+                )),
+                _ => Err(Fail::state(format!(
+                    "{} '{}' is not a live branch",
+                    b.id, b.name
+                ))),
             }
         }
     })
@@ -1353,7 +1696,12 @@ const EXIT_COUNT_LIMIT: usize = 20_000;
 
 pub fn exec_view(ws_id: &str, branch: Option<&TxRef>) -> R<ExecView> {
     with(ws_id, |ws| match branch {
-        None => Ok(ExecView { path: ws.meta.path.clone(), branch_mount: None, cpus_each: None, tx: ws.meta.head }),
+        None => Ok(ExecView {
+            path: ws.meta.path.clone(),
+            branch_mount: None,
+            cpus_each: None,
+            tx: ws.meta.head,
+        }),
         Some(r) => {
             let b = ws.find(r)?;
             if b.kind != TxKind::Branch {
@@ -1370,7 +1718,10 @@ pub fn exec_view(ws_id: &str, branch: Option<&TxRef>) -> R<ExecView> {
                     cpus_each: b.cpus_each,
                     tx: b.id,
                 }),
-                _ => Err(Fail::state(format!("branch {} '{}' was dropped", b.id, b.name))),
+                _ => Err(Fail::state(format!(
+                    "branch {} '{}' was dropped",
+                    b.id, b.name
+                ))),
             }
         }
     })
@@ -1380,7 +1731,11 @@ pub fn exec_view(ws_id: &str, branch: Option<&TxRef>) -> R<ExecView> {
 /// it is now, or the branch's.
 pub fn changed_after_exec(ws_id: &str, view: &ExecView) -> Option<u64> {
     with(ws_id, |ws| {
-        let id = if view.branch_mount.is_some() { view.tx } else { ws.meta.head };
+        let id = if view.branch_mount.is_some() {
+            view.tx
+        } else {
+            ws.meta.head
+        };
         let t = ws.tx(id).ok_or_else(|| Fail::not_found(""))?.clone();
         ws.sync();
         Ok(ws.changed_within(&t, EXIT_COUNT_LIMIT))

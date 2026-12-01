@@ -35,11 +35,16 @@ pub fn init() -> io::Result<()> {
 /// Stops or resumes every exec. Returns once the kernel reports the state,
 /// or after a second.
 pub fn freeze_all(freeze: bool) {
-    let _ = fs::write(format!("{ROOT}/cgroup.freeze"), if freeze { "1" } else { "0" });
+    let _ = fs::write(
+        format!("{ROOT}/cgroup.freeze"),
+        if freeze { "1" } else { "0" },
+    );
     let want = if freeze { "frozen 1" } else { "frozen 0" };
     for _ in 0..1000 {
         match fs::read_to_string(format!("{ROOT}/cgroup.events")) {
-            Ok(ev) if !ev.lines().any(|l| l == want) => std::thread::sleep(Duration::from_millis(1)),
+            Ok(ev) if !ev.lines().any(|l| l == want) => {
+                std::thread::sleep(Duration::from_millis(1))
+            }
             _ => return,
         }
     }
@@ -83,7 +88,12 @@ impl Cgroup {
     /// into it. The `memory`, `pids` and `cpu` controllers are turned on in
     /// `init`; a write that still fails (an old kernel, or a controller the
     /// host did not delegate) loses only that limit, as elsewhere here.
-    pub fn set_limits(&self, memory_max_bytes: Option<u64>, pids_max: Option<i64>, cpu_max: Option<(u64, u64)>) {
+    pub fn set_limits(
+        &self,
+        memory_max_bytes: Option<u64>,
+        pids_max: Option<i64>,
+        cpu_max: Option<(u64, u64)>,
+    ) {
         if let Some(bytes) = memory_max_bytes {
             let _ = fs::write(self.dir.join("memory.max"), bytes.to_string());
         }
@@ -174,7 +184,10 @@ mod tests {
         }
         // Children of the root can have these controllers only if the root
         // delegates them; systemd usually has, and this is a no-op if so.
-        let _ = fs::write("/sys/fs/cgroup/cgroup.subtree_control", "+memory +pids +cpu");
+        let _ = fs::write(
+            "/sys/fs/cgroup/cgroup.subtree_control",
+            "+memory +pids +cpu",
+        );
         let dir = PathBuf::from(MOUNT).join(name);
         let _ = fs::remove_dir(&dir);
         fs::create_dir(&dir).ok()?;
@@ -193,7 +206,11 @@ mod tests {
         args.flags = CLONE_INTO_CGROUP;
         args.exit_signal = libc::SIGCHLD as u64;
         args.cgroup = fd.as_raw_fd() as u64;
-        let pid = libc::syscall(libc::SYS_clone3, &args as *const libc::clone_args, std::mem::size_of::<libc::clone_args>());
+        let pid = libc::syscall(
+            libc::SYS_clone3,
+            &args as *const libc::clone_args,
+            std::mem::size_of::<libc::clone_args>(),
+        );
         if pid == 0 {
             child();
         }
@@ -205,7 +222,14 @@ mod tests {
     /// copy of a multi-threaded test process.
     unsafe fn hog_memory() -> ! {
         let len = 1usize << 30; // 1 GiB
-        let p = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0);
+        let p = libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        );
         if p == libc::MAP_FAILED {
             libc::_exit(2);
         }
@@ -242,20 +266,38 @@ mod tests {
 
     #[test]
     fn set_limits_writes_the_cgroup_files() {
-        let Some(cg) = try_cgroup("mp-test-write") else { return };
+        let Some(cg) = try_cgroup("mp-test-write") else {
+            return;
+        };
         cg.set_limits(Some(128 << 20), Some(42), None);
-        assert_eq!(crate::sys::read_trim(cg.dir.join("memory.max")).as_deref(), Some("134217728"));
-        assert_eq!(crate::sys::read_trim(cg.dir.join("pids.max")).as_deref(), Some("42"));
+        assert_eq!(
+            crate::sys::read_trim(cg.dir.join("memory.max")).as_deref(),
+            Some("134217728")
+        );
+        assert_eq!(
+            crate::sys::read_trim(cg.dir.join("pids.max")).as_deref(),
+            Some("42")
+        );
         // No limit set: the files keep their "max" default.
-        let Some(none) = try_cgroup("mp-test-none") else { return };
+        let Some(none) = try_cgroup("mp-test-none") else {
+            return;
+        };
         none.set_limits(None, None, None);
-        assert_eq!(crate::sys::read_trim(none.dir.join("memory.max")).as_deref(), Some("max"));
-        assert_eq!(crate::sys::read_trim(none.dir.join("pids.max")).as_deref(), Some("max"));
+        assert_eq!(
+            crate::sys::read_trim(none.dir.join("memory.max")).as_deref(),
+            Some("max")
+        );
+        assert_eq!(
+            crate::sys::read_trim(none.dir.join("pids.max")).as_deref(),
+            Some("max")
+        );
     }
 
     #[test]
     fn cpu_limit_writes_cpu_max() {
-        let Some(cg) = try_cgroup("mp-test-cpu") else { return };
+        let Some(cg) = try_cgroup("mp-test-cpu") else {
+            return;
+        };
         // The `cpu` controller may not be delegated here; if so, cpu.max is
         // absent and there is nothing to assert (set_limits loses only that
         // limit, as in production).
@@ -264,35 +306,66 @@ mod tests {
         }
         // One vCPU of bandwidth: quota equals the period.
         cg.set_limits(None, None, Some((100_000, 100_000)));
-        assert_eq!(crate::sys::read_trim(cg.dir.join("cpu.max")).as_deref(), Some("100000 100000"));
+        assert_eq!(
+            crate::sys::read_trim(cg.dir.join("cpu.max")).as_deref(),
+            Some("100000 100000")
+        );
         // Half a vCPU: quota is half the period.
         cg.set_limits(None, None, Some((50_000, 100_000)));
-        assert_eq!(crate::sys::read_trim(cg.dir.join("cpu.max")).as_deref(), Some("50000 100000"));
+        assert_eq!(
+            crate::sys::read_trim(cg.dir.join("cpu.max")).as_deref(),
+            Some("50000 100000")
+        );
         // Two vCPUs: quota above a single period is allowed.
         cg.set_limits(None, None, Some((200_000, 100_000)));
-        assert_eq!(crate::sys::read_trim(cg.dir.join("cpu.max")).as_deref(), Some("200000 100000"));
+        assert_eq!(
+            crate::sys::read_trim(cg.dir.join("cpu.max")).as_deref(),
+            Some("200000 100000")
+        );
     }
 
     #[test]
     fn memory_limit_kills_an_exec_that_exceeds_it() {
-        let Some(cg) = try_cgroup("mp-test-mem") else { return };
+        let Some(cg) = try_cgroup("mp-test-mem") else {
+            return;
+        };
         cg.set_limits(Some(64 << 20), None, None);
         let _ = fs::write(cg.dir.join("memory.swap.max"), "0"); // no swap to hide behind
         let pid = unsafe { spawn_into(&cg, hog_memory) };
-        assert!(pid > 0, "clone3 failed: {}", std::io::Error::last_os_error());
+        assert!(
+            pid > 0,
+            "clone3 failed: {}",
+            std::io::Error::last_os_error()
+        );
         let status = wait(pid);
-        assert!(libc::WIFSIGNALED(status), "the hog was not killed (status {status:#x})");
+        assert!(
+            libc::WIFSIGNALED(status),
+            "the hog was not killed (status {status:#x})"
+        );
         assert_eq!(libc::WTERMSIG(status), libc::SIGKILL);
     }
 
     #[test]
     fn pids_limit_caps_process_creation() {
-        let Some(cg) = try_cgroup("mp-test-pids") else { return };
+        let Some(cg) = try_cgroup("mp-test-pids") else {
+            return;
+        };
         cg.set_limits(None, Some(1), None); // the exec itself is the one allowed pid
         let pid = unsafe { spawn_into(&cg, fork_once) };
-        assert!(pid > 0, "clone3 failed: {}", std::io::Error::last_os_error());
+        assert!(
+            pid > 0,
+            "clone3 failed: {}",
+            std::io::Error::last_os_error()
+        );
         let status = wait(pid);
-        assert!(libc::WIFEXITED(status), "process was signalled (status {status:#x})");
-        assert_eq!(libc::WEXITSTATUS(status), 0, "a second process was not refused");
+        assert!(
+            libc::WIFEXITED(status),
+            "process was signalled (status {status:#x})"
+        );
+        assert_eq!(
+            libc::WEXITSTATUS(status),
+            0,
+            "a second process was not refused"
+        );
     }
 }

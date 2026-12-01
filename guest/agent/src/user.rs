@@ -50,7 +50,9 @@ fn groups_of(name: &str, primary: u32) -> Vec<u32> {
         if f.len() < 4 {
             continue;
         }
-        let Ok(gid) = f[2].parse::<u32>() else { continue };
+        let Ok(gid) = f[2].parse::<u32>() else {
+            continue;
+        };
         if f[3].split(',').any(|m| m == name) && !out.contains(&gid) && out.len() < 32 {
             out.push(gid);
         }
@@ -64,8 +66,16 @@ fn from_entry(p: &Passwd) -> User {
         gid: p.gid,
         groups: groups_of(&p.name, p.gid),
         name: p.name.clone(),
-        home: if p.home.is_empty() { "/".into() } else { p.home.clone() },
-        shell: if p.shell.is_empty() { "/bin/sh".into() } else { p.shell.clone() },
+        home: if p.home.is_empty() {
+            "/".into()
+        } else {
+            p.home.clone()
+        },
+        shell: if p.shell.is_empty() {
+            "/bin/sh".into()
+        } else {
+            p.shell.clone()
+        },
     }
 }
 
@@ -81,7 +91,14 @@ fn numeric(uid: u32, gid: Option<u32>, db: &[Passwd]) -> User {
         }
         None => {
             let gid = gid.unwrap_or(uid);
-            User { uid, gid, groups: vec![gid], name: uid.to_string(), home: "/".into(), shell: "/bin/sh".into() }
+            User {
+                uid,
+                gid,
+                groups: vec![gid],
+                name: uid.to_string(),
+                home: "/".into(),
+                shell: "/bin/sh".into(),
+            }
         }
     }
 }
@@ -100,7 +117,9 @@ pub fn resolve(spec: Option<&str>) -> R<User> {
     let gid = match group {
         None => None,
         Some(g) => Some(g.parse::<u32>().map_err(|_| {
-            Fail::bad(format!("user '{spec}': the group must be a number, as in '1000:1000'"))
+            Fail::bad(format!(
+                "user '{spec}': the group must be a number, as in '1000:1000'"
+            ))
         })?),
     };
     if let Ok(uid) = who.parse::<u32>() {
