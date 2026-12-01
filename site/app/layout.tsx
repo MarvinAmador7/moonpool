@@ -36,7 +36,8 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} ${geistPixel.variable}`}
     >
-      <body>{children}</body>
+      {/* Browser extensions can add a class to body before React hydrates. */}
+      <body suppressHydrationWarning>{children}</body>
     </html>
   );
 }
