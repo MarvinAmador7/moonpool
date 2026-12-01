@@ -16,10 +16,10 @@ function HeroIntro() {
     <div className={styles.intro}>
       <h1 id="title">Moonpool</h1>
       <p className={styles.tagline}>
-        Isolated Linux VMs <span>for macOS.</span>
+        Secure, lightweight Linux VMs <span>for agents.</span>
       </p>
       <p className={styles.lead}>
-        Control what agents can reach. Roll back workspace changes.
+        Park idle VMs to free memory. Control network access from macOS.
       </p>
       <a
         className={`${styles.github} ${styles.label}`}

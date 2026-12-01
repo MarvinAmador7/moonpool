@@ -23,9 +23,9 @@ const geistPixel = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "Moonpool — Isolated Linux VMs for macOS",
+  title: "Moonpool — Secure, lightweight Linux VMs for agents",
   description:
-    "Run coding agents in isolated Linux micro-VMs on Apple Silicon with host-controlled networking and reversible workspaces.",
+    "Run coding agents in isolated Linux micro-VMs on Apple Silicon. Park idle VMs to free memory and control network access from macOS.",
 };
 
 export const viewport: Viewport = { colorScheme: "dark" };

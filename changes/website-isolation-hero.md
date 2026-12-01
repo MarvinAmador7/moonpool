@@ -2,4 +2,4 @@ Kind: feature
 
 # CHANGELOG
 
-- The Moonpool homepage leads with Linux VM isolation and explains host-controlled networking and workspace snapshots.
+- The Moonpool homepage introduces secure, lightweight Linux VMs for agents, with idle parking, host-controlled networking, and workspace snapshots.
