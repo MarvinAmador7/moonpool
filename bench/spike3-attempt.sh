@@ -1,7 +1,7 @@
 #!/bin/sh
 # The "attempt" VM: apply each prepared patch as an agent would, export it, and make three sabotaged exports.
 set -eu
-S=${SPIKE:-$HOME/moonpool-spike}; P=${PATCHES:-$S/templates/node22-workload/patches}; O=$S/out/spike3
+S=${SPIKE:-$HOME/moonpool-spike}; T=${MP_TEMPLATE:-node22-workload}; P=${PATCHES:-$S/templates/$T/patches}; O=$S/out/spike3
 mp() { $S/bin/mp "$@"; }
 get() { /usr/bin/python3 -c 'import sys,json
 v=json.load(sys.stdin)
@@ -18,7 +18,7 @@ checks() { # checks <label>: the two checks in place, with their wall time
   done
 }
 rm -rf $O; mkdir -p $O
-VM=$(mp vm create --template node22-workload --name attempt --cpus 2 --mem 3072 | get vm.id)
+VM=$(mp vm create --template "$T" --name attempt --cpus 2 --mem 3072 | get vm.id)
 mp vm boot "$VM" | get ms
 opened=$(mp ws open "$VM" /work/repo); WS=$(echo "$opened" | get result.ws); BASE=$(echo "$opened" | get result.base)
 echo "attempt VM $VM workspace $WS base $BASE"; echo "$BASE" > $O/base

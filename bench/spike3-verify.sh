@@ -1,9 +1,10 @@
 #!/bin/sh
 # verify.sh NAME...: clean-room verification of out/NAME.mppatch ("baseline" = no patch).
 S=${SPIKE:-$HOME/moonpool-spike}; O=$S/out/spike3; BASE=$(cat $O/base)
+T=${MP_TEMPLATE:-node22-workload}
 for name in "$@"; do
   patch="--patch $O/$name.mppatch"; [ "$name" = baseline ] && patch=""
-  $S/bin/mp verify --template node22-workload $patch --base "$BASE" --cpus 2 --mem 3072 --timeout 900000 \
+  $S/bin/mp verify --template "$T" $patch --base "$BASE" --cpus 2 --mem 3072 --timeout 900000 \
     --env LANG=en_US.UTF-8 --env NODE_ENV=test --env BABEL_ENV=cjs --env CI=true --env HUSKY=0 --env CYPRESS_INSTALL_BINARY=0 \
     --env HOME=/home/agent --env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     -- npx tsc -p packages/ra-core --noEmit -- npx jest packages/ra-core/src/util > $O/verify-$name.json
