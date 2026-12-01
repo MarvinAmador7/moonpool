@@ -85,6 +85,7 @@ def notes(lines, version: str, tag: str, repo: str, changes_dir: str = os.path.j
     end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
     # The `<!-- kinds: ... -->` lines are for scripts/release-stage.py, not readers.
     body = "\n".join(l for l in lines[start + 1:end] if not changes.KINDS_LINE.match(l)).strip()
+    body = re.sub(r"\n{3,}", "\n\n", body)  # the blank lines around a removed kinds line
     if not body:
         raise Fail(f"CHANGELOG.md section {version} is empty")
     # Relative links would resolve against the releases page: point them at the tag.

@@ -1,0 +1,41 @@
+name: Release stage
+
+# On a release PR (title `release: vX.Y.Z…`): does the version fit the changes since the last release tag?
+# scripts/release-stage.py applies the stage rules (the commits-and-releases skill → Release channels): an rc takes
+# only fixes, stable is the last rc with no code change since, a patch is fixes only, the first release is a
+# prerelease, and so on. It runs again when the title, the description or the labels change, so a maintainer's override
+# (the `release-stage-override` label and a `Stage override: <reason>` line in the description,
+# scripts/release-stage-gate.sh) takes effect at once. The release workflow runs the same gate on the tag before
+# anything publishes, reading the override from the release PR merged into that commit. Other PRs skip the job.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-stage-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  stage:
+    name: Release stage
+    if: "startsWith(github.event.pull_request.title, 'release: v')"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # every tag: the check compares with the last release
+
+      - name: The version fits the changes since the last release (or a maintainer overrode it)
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          OVERRIDE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'release-stage-override') }}
+        run: |
+          version=$(printf '%s' "$TITLE" | sed -n 's/^release: \(v[^ ]*\).*$/\1/p')
+          [ -n "$version" ] || { echo "::error::the title isn't 'release: vX.Y.Z'"; exit 1; }
+          scripts/release-stage-gate.sh "$version"

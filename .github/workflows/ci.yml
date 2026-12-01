@@ -1,0 +1,124 @@
+name: CI
+
+# Every push to main and every PR, and the release workflow on its tag (workflow_call, with the tag as `ref`):
+# - the release files: change notes parse, CHANGELOG.md and every version source agree, the release scripts' tests;
+# - Swift on macOS (Apple silicon): `swift build` and `swift test`, then the release build of moonpoold and mp
+#   (scripts/build.sh, ad hoc signed with the virtualization entitlement) reporting VERSION;
+# - the Rust guest on Linux arm64: fmt, clippy, tests, and the static aarch64 musl agent with its initramfs
+#   (scripts/build-guest.sh).
+# `swift test` needs neither the Virtualization entitlement nor a VM: every test boots a fake hypervisor and a fake
+# guest agent (Tests/MoonpoolTestSupport). The real-VM suites (Tests/e2e, Tests/escape) and the benchmarks need a
+# kernel, templates and a quiet Mac: they stay manual (AGENTS.md), and so do the kernel and template builds.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "The ref to test (the release workflow passes its tag)"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# A new revision of the same PR supersedes its previous results.
+concurrency:
+  group: moonpool-ci-${{ github.event.pull_request.number || inputs.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The Rust toolchain CI checks with. Clippy's lints change between releases: move this on purpose, with the
+  # fixes its new lints ask for, not by surprise.
+  RUST_TOOLCHAIN: "1.100.0"
+  GUEST_TARGET: aarch64-unknown-linux-musl
+
+jobs:
+  release-files:
+    name: Change notes and versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || '' }}
+
+      - name: Change notes in changes/ parse
+        run: python3 -I scripts/changes.py --check
+
+      - name: CHANGELOG.md starts with Unreleased; VERSION, MoonpoolVersion.current and the guest crates agree
+        run: python3 -I scripts/release-notes.py --check
+
+      - name: The release scripts' tests (changes, release notes, release stage)
+        run: python3 -I -m unittest discover -s scripts/tests -v
+
+  swift:
+    name: Swift (macOS, Apple silicon)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || '' }}
+
+      # The tests use raw identifiers (Swift 6.2, Xcode 26): take the newest stable Xcode on the image.
+      - name: Select the newest Xcode
+        run: |
+          xcode=$(for x in /Applications/Xcode_*.app; do case "$x" in *[Bb]eta*) ;; *) echo "$x" ;; esac; done | sort -V | tail -n 1)
+          sudo xcode-select -s "$xcode"
+          echo "using $xcode"; swift --version
+
+      - name: swift build
+        run: swift build
+
+      - name: swift test (fakes only, no entitlement or VM)
+        run: swift test
+
+      - name: Release build of moonpoold and mp, signed, reporting VERSION
+        run: |
+          scripts/build.sh "$RUNNER_TEMP/dist"
+          want=$(cat VERSION)
+          for b in mp moonpoold; do
+            got=$("$RUNNER_TEMP/dist/$b" --version)
+            [ "$got" = "$b $want" ] || { echo "::error::$b --version says '$got', VERSION is $want"; exit 1; }
+            echo "$got"
+          done
+
+  guest:
+    name: Rust guest (Linux arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: guest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || '' }}
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+          targets: ${{ env.GUEST_TARGET }}
+
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+
+      # On Linux the agent builds for real (elsewhere it is a stub), so clippy and the tests see its code.
+      - name: cargo clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --locked --workspace
+
+      - name: The static aarch64 musl agent and its initramfs (scripts/build-guest.sh)
+        working-directory: .
+        run: |
+          command -v cpio > /dev/null || { sudo apt-get update -q && sudo apt-get install -yq cpio; }
+          scripts/build-guest.sh "$RUNNER_TEMP/guest"
+          info=$(file "$RUNNER_TEMP/guest/moonpool-agent"); echo "$info"
+          case "$info" in *"ARM aarch64"*"statically linked"*) ;; *) echo "::error::moonpool-agent is not a static aarch64 binary"; exit 1 ;; esac

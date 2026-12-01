@@ -1,0 +1,220 @@
+name: Release
+
+# Pushing a tag vX.Y.Z (X.Y.Z = VERSION, with a dated CHANGELOG.md section) builds and publishes a GitHub release:
+#   1. the tag is a commit on main;
+#   2. the release stage fits the changes since the last tag (scripts/release-stage-gate.sh; only a maintainer's
+#      override on the release PR passes a REFUSE);
+#   3. the notes from CHANGELOG.md (scripts/release-notes.py, which also checks every version source agrees);
+#   4. the tests: ci.yml on the tag (release files, Swift on macOS, the Rust guest on Linux arm64);
+#   5. the guest agent, a static aarch64 musl binary, and its initramfs (scripts/build-guest.sh);
+#   6. moonpoold and mp for Apple silicon (scripts/build.sh: release build, moonpoold ad hoc signed with
+#      com.apple.security.virtualization; not notarized, there is no Developer ID);
+#   7. one tarball, moonpool-X.Y.Z-macos-arm64.tar.gz, with its .sha256, unpacked and run once before it ships;
+#   8. the GitHub release with the notes, marked prerelease for alpha, beta and rc (a version with "-"), latest for
+#      stable. Re-running for the same tag (Actions → Release → Run workflow) updates the release in place.
+# The tag itself is the Swift package's release: SwiftPM resolves packages by git tag. Not released yet (the
+# commits-and-releases skill → Later): the guest kernel and disk templates, Homebrew, attestations and an SBOM.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build (e.g. v0.1.0-alpha.1)"
+        required: true
+      publish:
+        description: "Publish the release (off: build and test only)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  prepare:
+    name: Check the tag and write the notes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read   # the release PR's override label and description (the stage check)
+    outputs:
+      version: ${{ steps.notes.outputs.version }}
+      title: ${{ steps.notes.outputs.title }}
+      prerelease: ${{ steps.notes.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          fetch-depth: 0
+
+      - name: The tag is a commit on main
+        run: |
+          git fetch --quiet origin main
+          git merge-base --is-ancestor "$(git rev-parse "$TAG^{commit}")" origin/main \
+            || { echo "::error::$TAG is not on main"; exit 1; }
+
+      # scripts/release-stage.py on the tagged commit: the version fits the changes since the last release tag. A REFUSE
+      # stops the release here, before anything is built or published, unless the release PR merged into this commit
+      # carried a maintainer's override: the release-stage-override label and a `Stage override: <reason>` line in its
+      # description (scripts/release-stage-gate.sh).
+      - name: The release stage fits the changes (or the release PR carried a maintainer's override)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse "$TAG^{commit}")
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" \
+            --jq "[.[] | select(.merged_at != null and (.title == \"release: $TAG\" or (.title | startswith(\"release: $TAG \"))))][0]") || pr=null
+          [ -n "$pr" ] || pr=null
+          echo "release PR: $(jq -r 'if . == null then "none found" else "#\(.number) \(.title)" end' <<< "$pr")"
+          OVERRIDE_LABEL=$(jq -r '[.labels[]?.name] | index("release-stage-override") != null' <<< "$pr")
+          PR_BODY=$(jq -r '.body // ""' <<< "$pr")
+          export OVERRIDE_LABEL PR_BODY
+          scripts/release-stage-gate.sh "$TAG" --at "$TAG"
+
+      - name: Notes from CHANGELOG.md (tag matches VERSION, versions agree, dated section, no pending notes)
+        id: notes
+        run: python3 -I scripts/release-notes.py "$TAG" "$GITHUB_REPOSITORY" > release-notes.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+
+  test:
+    name: Tests
+    needs: prepare
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
+
+  guest:
+    name: Guest agent (aarch64 musl)
+    needs: prepare
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"   # as ci.yml's RUST_TOOLCHAIN
+          targets: aarch64-unknown-linux-musl
+
+      - name: Build the agent and the initramfs
+        run: |
+          command -v cpio > /dev/null || { sudo apt-get update -q && sudo apt-get install -yq cpio; }
+          scripts/build-guest.sh guest-out
+          info=$(file guest-out/moonpool-agent); echo "$info"
+          case "$info" in *"ARM aarch64"*"statically linked"*) ;; *) echo "::error::moonpool-agent is not a static aarch64 binary"; exit 1 ;; esac
+          # upload-artifact drops file modes: a tar keeps them.
+          tar -C guest-out -cf guest.tar moonpool-agent initramfs.cpio
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest
+          path: guest.tar
+
+  package:
+    name: Package for Apple silicon
+    needs: [prepare, guest]
+    runs-on: macos-26
+    env:
+      V: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Select the newest Xcode
+        run: |
+          xcode=$(for x in /Applications/Xcode_*.app; do case "$x" in *[Bb]eta*) ;; *) echo "$x" ;; esac; done | sort -V | tail -n 1)
+          sudo xcode-select -s "$xcode"
+          echo "using $xcode"; swift --version
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: guest
+          path: guest-artifact
+
+      - name: Build moonpoold and mp (release, moonpoold ad hoc signed with the virtualization entitlement)
+        run: scripts/build.sh "$RUNNER_TEMP/bin"
+
+      - name: The tarball and its SHA-256
+        run: |
+          root="moonpool-$V"
+          mkdir -p "dist/$root/bin" "dist/$root/guest"
+          cp "$RUNNER_TEMP/bin/moonpoold" "$RUNNER_TEMP/bin/mp" "dist/$root/bin/"
+          tar -C "dist/$root/guest" -xf guest-artifact/guest.tar
+          cp LICENSE README.md CHANGELOG.md "dist/$root/"
+          tgz="moonpool-$V-macos-arm64.tar.gz"
+          # No AppleDouble files; owned by root whoever built it.
+          COPYFILE_DISABLE=1 tar -C dist --uid 0 --gid 0 --uname root --gname root -czf "$tgz" "$root"
+          shasum -a 256 "$tgz" > "$tgz.sha256"
+          cat "$tgz.sha256"
+
+      - name: Unpack it the way a user does and run it
+        run: |
+          tgz="moonpool-$V-macos-arm64.tar.gz"
+          check=$(mktemp -d)
+          cp "$tgz" "$tgz.sha256" "$check/"
+          cd "$check"
+          shasum -a 256 -c "$tgz.sha256"
+          tar -xzf "$tgz"
+          for b in mp moonpoold; do
+            got=$("moonpool-$V/bin/$b" --version)
+            [ "$got" = "$b $V" ] || { echo "::error::$b --version says '$got', the release is $V"; exit 1; }
+          done
+          codesign -d --entitlements - --xml "moonpool-$V/bin/moonpoold" 2>/dev/null | grep -q com.apple.security.virtualization \
+            || { echo "::error::moonpoold lost its virtualization entitlement"; exit 1; }
+          [ -x "moonpool-$V/guest/moonpool-agent" ] && [ -s "moonpool-$V/guest/initramfs.cpio" ]
+          ls -lR "moonpool-$V"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: |
+            moonpool-${{ needs.prepare.outputs.version }}-macos-arm64.tar.gz
+            moonpool-${{ needs.prepare.outputs.version }}-macos-arm64.tar.gz.sha256
+
+  publish:
+    name: Publish the release
+    needs: [prepare, test, guest, package]
+    # Each check must have passed: a job that was cancelled (say, no macOS runner picked it up) is neither failure()
+    # nor cancelled() for the run, so `!failure()` alone would let a release out without it.
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'push' || inputs.publish)
+      && needs.prepare.result == 'success' && needs.test.result == 'success'
+      && needs.guest.result == 'success' && needs.package.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create or update the GitHub release
+        run: |
+          F=artifacts/package/moonpool-${{ needs.prepare.outputs.version }}-macos-arm64.tar.gz
+          FILES=("$F" "$F.sha256")
+          FLAGS=(); [ "${{ needs.prepare.outputs.prerelease }}" = "true" ] && FLAGS+=(--prerelease) || FLAGS+=(--latest)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --title "${{ needs.prepare.outputs.title }}" --notes-file artifacts/release-notes/release-notes.md "${FLAGS[@]}"
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            gh release create "$TAG" --verify-tag --title "${{ needs.prepare.outputs.title }}" \
+              --notes-file artifacts/release-notes/release-notes.md "${FLAGS[@]}" "${FILES[@]}"
+          fi
+          gh release view "$TAG" --json url,isPrerelease,assets --jq '{url, isPrerelease, assets: [.assets[].name]}'

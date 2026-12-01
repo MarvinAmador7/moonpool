@@ -77,6 +77,7 @@ class Notes(unittest.TestCase):
         text = rn.notes(lines, "0.1.0-alpha.1", "v0.1.0-alpha.1", "o/r", self.empty)
         self.assertTrue(text.startswith("Alpha: the first release.\n\n- See [SPEC.md](https://github.com/o/r/blob/v0.1.0-alpha.1/SPEC.md)."))
         self.assertNotIn("kinds", text)
+        self.assertNotIn("\n\n\n", text)
         self.assertIn("moonpool-0.1.0-alpha.1-macos-arm64.tar.gz.sha256", text)
         self.assertIn('exact: "0.1.0-alpha.1"', text)
 
