@@ -285,6 +285,38 @@ private let host = "Host: 127.0.0.1:3128\r\n"
     #expect(first == Array("data: ".utf8))
     #expect(first + scanner.finish() == harmless)
   }
+
+  @Test func `an encoded echo of the secret is among the needles and is caught across a split`() {
+    let secret = Array("sk-secret-value-01".utf8)
+    let needles = SecretEcho.needles(secret)
+    let base64 = Array(Data(secret).base64EncodedString().utf8)
+    let hex = Array(secret.map { String(format: "%02x", $0) }.joined().utf8)
+    let pct = Array(secret.map { String(format: "%%%02X", $0) }.joined().utf8)
+    #expect(needles.contains(secret) && needles.contains(base64) && needles.contains(hex) && needles.contains(pct))
+    // A base64 echo is found across any split, and nothing before it is held back for ever.
+    for encoded in [base64, hex, pct] {
+      let stream = Array("prefix ".utf8) + encoded + Array(" suffix".utf8)
+      for cut in 1..<stream.count {
+        var scanner = EchoScanner(needles)
+        var found = false
+        for piece in [Array(stream[..<cut]), Array(stream[cut...])] where scanner.feed(piece) == nil { found = true }
+        #expect(found, "cut at \(cut)")
+      }
+    }
+    // A clear-text body with none of the forms passes through whole.
+    var scanner = EchoScanner(needles)
+    let clean = Array("an ordinary response with no key in it".utf8)
+    #expect((scanner.feed(clean) ?? []) + scanner.finish() == clean)
+  }
+
+  @Test func `gzip and deflate bodies inflate for scanning, brotli does not`() {
+    let plain = Array("the quick brown fox jumps over the lazy dog, several times over".utf8)
+    #expect(ResponseBody.inflate(Gzip.compress(plain), encoding: "gzip", cap: 1 << 20) == plain)
+    #expect(ResponseBody.inflate(Gzip.compress(plain), encoding: "br", cap: 1 << 20) == nil)
+    // A tiny cap makes even a legitimate body unscannable, so it is refused (nil), never truncated-and-passed.
+    #expect(ResponseBody.inflate(Gzip.compress(plain), encoding: "gzip", cap: 4) == nil)
+    #expect(ResponseBody.inflate(Array("not actually gzip".utf8), encoding: "gzip", cap: 1 << 20) == nil)
+  }
 }
 
 @Suite struct EgressPolicyTests {
@@ -633,6 +665,33 @@ private let host = "Host: 127.0.0.1:3128\r\n"
       #expect(!text.contains(EgressFixture.secret.prefix(12)), "\(path): \(text.suffix(80))")
     }
     #expect(fixture.vm.egressStatus.capabilities[0].denied == 2)
+    await fixture.stop()
+  }
+
+  @Test func `an encoded or compressed echo of the secret is caught`() async throws {
+    let fixture = try await EgressFixture()
+    // base64, hex and percent-encoded echoes are cut out of the body, like a clear-text one: the guest sees
+    // the 200 head but the body never arrives, so the exchange has no complete response.
+    for path in ["/v1/echo-b64", "/v1/echo-hex", "/v1/echo-pct"] {
+      #expect(try fixture.exchange("GET /api\(path) HTTP/1.1\r\n\(host)\r\n") == nil, "\(path)")
+    }
+    // A gzip-compressed echo is read whole, inflated and scanned before any of it is forwarded, so the guest
+    // gets a clean 502 and not one compressed byte.
+    let gzipped = try #require(try fixture.exchange("GET /api/v1/echo-gzip HTTP/1.1\r\n\(host)\r\n"))
+    #expect(gzipped.status == 502 && gzipped.header("x-moonpool-denied") == "secret_echo")
+    // A body the broker cannot inflate to scan (brotli) is withheld the same way.
+    let brotli = try #require(try fixture.exchange("GET /api/v1/echo-br HTTP/1.1\r\n\(host)\r\n"))
+    #expect(brotli.status == 502 && brotli.header("x-moonpool-denied") == "secret_echo")
+    // A compressed body with no secret in it is inflated, found clean, and forwarded whole and unchanged.
+    let clean = try #require(try fixture.exchange("GET /api/v1/clean-gzip HTTP/1.1\r\n\(host)\r\n"))
+    #expect(clean.status == 200 && clean.header("content-encoding") == "gzip")
+    #expect(clean.body == Gzip.compress(Array(FakeUpstream.cleanGzipPlain.utf8)))
+
+    #expect(fixture.vm.egressStatus.capabilities[0].denied == 5)
+    let reasons = await fixture.waitForEvents(5).map(\.reason)
+    #expect(reasons == Array(repeating: "secret_echo", count: 5))
+    let log = try String(contentsOf: fixture.sandbox.home.appendingPathComponent("egress.log"), encoding: .utf8)
+    #expect(!log.contains(EgressFixture.secret))
     await fixture.stop()
   }
 

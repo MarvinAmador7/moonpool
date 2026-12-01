@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 import Security
 
@@ -389,13 +390,19 @@ final class EgressAudit: Sendable {
   }
 }
 
-/// Finds a secret in a stream without holding the stream back: only bytes that could be the start of the
-/// secret wait for the next piece.
+/// Finds any of a set of needles in a stream without holding the stream back: only bytes that could be the
+/// start of one of the needles wait for the next piece. The broker feeds it the secret and the encodings a
+/// reflecting upstream could hide it in (`SecretEcho.needles`).
 struct EchoScanner {
-  private let needle: [UInt8]
+  private let needles: [[UInt8]]
+  private let longest: Int
   private var held: [UInt8] = []
 
-  init(_ needle: [UInt8]) { self.needle = needle }
+  init(_ needle: [UInt8]) { self.init([needle]) }
+  init(_ needles: [[UInt8]]) {
+    self.needles = needles.filter { !$0.isEmpty }
+    longest = self.needles.map(\.count).max() ?? 0
+  }
 
   static func contains(_ haystack: [UInt8], _ needle: [UInt8]) -> Bool {
     guard !needle.isEmpty, haystack.count >= needle.count else { return false }
@@ -409,22 +416,159 @@ struct EchoScanner {
     return false
   }
 
-  /// The bytes that may go on, or `nil` when the secret is in the stream.
+  /// Whether `haystack` holds any of `needles`.
+  static func containsAny(_ haystack: [UInt8], _ needles: [[UInt8]]) -> Bool {
+    needles.contains { contains(haystack, $0) }
+  }
+
+  /// The bytes that may go on, or `nil` when one of the needles is in the stream.
   mutating func feed(_ piece: [UInt8]) -> [UInt8]? {
     let data = held + piece
-    if Self.contains(data, needle) { return nil }
-    var keep = min(needle.count - 1, data.count)
+    if needles.contains(where: { Self.contains(data, $0) }) { return nil }
+    // Hold back the longest suffix of `data` that is a prefix of some needle; a full match was ruled out above.
+    var keep = min(max(0, longest - 1), data.count)
     while keep > 0 {
-      if data[(data.count - keep)...].elementsEqual(needle[..<keep]) { break }
+      let tail = data[(data.count - keep)...]
+      if needles.contains(where: { $0.count >= keep && $0[..<keep].elementsEqual(tail) }) { break }
       keep -= 1
     }
     held = Array(data[(data.count - keep)...])
     return Array(data[..<(data.count - keep)])
   }
 
-  /// What was held when the stream ended. It is not the secret, only the start of something like it.
+  /// What was held when the stream ended. It is not a secret, only the start of something like one.
   mutating func finish() -> [UInt8] {
     defer { held = [] }
     return held
+  }
+}
+
+/// The byte forms of a secret the broker scans a response for: the secret itself, and the encodings an
+/// upstream could hide an echo of it in — base64 (standard and URL-safe, padded and not), hex (either case)
+/// and a full percent-encoding (either case). Detection is of an aligned encoding of the whole secret, the
+/// realistic reflection; a secret buried at an arbitrary bit offset inside a larger blob is a known gap, so
+/// a compressed body — where any byte offset is cheap to produce — is inflated and scanned in the clear
+/// instead (`ResponseBody.inflate`).
+enum SecretEcho {
+  static func needles(_ secret: [UInt8]) -> [[UInt8]] {
+    var out: [[UInt8]] = [secret]
+    let data = Data(secret)
+    let standard = data.base64EncodedString()
+    out.append(Array(standard.utf8))
+    out.append(Array(standard.replacingOccurrences(of: "=", with: "").utf8))
+    let urlSafe = standard.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+    out.append(Array(urlSafe.utf8))
+    out.append(Array(urlSafe.replacingOccurrences(of: "=", with: "").utf8))
+    let hexLower = "0123456789abcdef"
+    let hexUpper = "0123456789ABCDEF"
+    var lower: [UInt8] = []
+    var upper: [UInt8] = []
+    var pctLower: [UInt8] = []
+    var pctUpper: [UInt8] = []
+    for byte in secret {
+      let hi = Int(byte >> 4)
+      let lo = Int(byte & 0x0f)
+      let lh = Array(hexLower.utf8)[hi], ll = Array(hexLower.utf8)[lo]
+      let uh = Array(hexUpper.utf8)[hi], ul = Array(hexUpper.utf8)[lo]
+      lower += [lh, ll]
+      upper += [uh, ul]
+      pctLower += [37, lh, ll]
+      pctUpper += [37, uh, ul]
+    }
+    out.append(lower)
+    out.append(upper)
+    out.append(pctLower)
+    out.append(pctUpper)
+    // Keep only distinct needles, so a short all-ASCII secret whose cases coincide is not scanned twice.
+    var seen = Set<[UInt8]>()
+    return out.filter { seen.insert($0).inserted }
+  }
+}
+
+/// Inflates a response body the broker must read in the clear to scan it for the secret.
+enum ResponseBody {
+  /// Inflates a `gzip` or `deflate` body to at most `cap` bytes. Returns `nil` when the coding is one it
+  /// cannot inflate (brotli and anything else), the stream is malformed, or the output would pass `cap` (a
+  /// decompression bomb). The caller withholds the response (`secret_echo`) on `nil`: a body it cannot read
+  /// in the clear cannot be proven free of the secret.
+  static func inflate(_ data: [UInt8], encoding: String, cap: Int) -> [UInt8]? {
+    switch encoding {
+    case "gzip", "x-gzip":
+      guard let body = stripGzip(data[...]) else { return nil }
+      return rawInflate(body, cap: cap)
+    case "deflate":
+      return rawInflate(stripZlib(data[...]), cap: cap)
+    default:
+      return nil
+    }
+  }
+
+  /// Drops the gzip header (RFC 1952) and 8-byte trailer, leaving the raw DEFLATE stream.
+  private static func stripGzip(_ data: ArraySlice<UInt8>) -> ArraySlice<UInt8>? {
+    let bytes = data
+    guard bytes.count >= 18 else { return nil }
+    let base = bytes.startIndex
+    guard bytes[base] == 0x1f, bytes[base + 1] == 0x8b, bytes[base + 2] == 8 else { return nil }
+    let flags = bytes[base + 3]
+    var index = base + 10
+    let end = bytes.endIndex - 8  // the CRC32 and ISIZE trailer
+    func advance(_ n: Int) -> Bool { index += n; return index <= end }
+    if flags & 0x04 != 0 {  // FEXTRA
+      guard index + 2 <= end else { return nil }
+      let xlen = Int(bytes[index]) | (Int(bytes[index + 1]) << 8)
+      guard advance(2 + xlen) else { return nil }
+    }
+    if flags & 0x08 != 0 {  // FNAME, a NUL-terminated string
+      while index < end, bytes[index] != 0 { index += 1 }
+      guard advance(1) else { return nil }
+    }
+    if flags & 0x10 != 0 {  // FCOMMENT, a NUL-terminated string
+      while index < end, bytes[index] != 0 { index += 1 }
+      guard advance(1) else { return nil }
+    }
+    if flags & 0x02 != 0 { guard advance(2) else { return nil } }  // FHCRC
+    guard index <= end else { return nil }
+    return bytes[index..<end]
+  }
+
+  /// Drops a zlib (RFC 1950) 2-byte header when present; otherwise the bytes are a raw DEFLATE stream.
+  private static func stripZlib(_ data: ArraySlice<UInt8>) -> ArraySlice<UInt8> {
+    guard data.count >= 2 else { return data }
+    let base = data.startIndex
+    let cmf = Int(data[base])
+    let flg = Int(data[base + 1])
+    if cmf & 0x0f == 8, (cmf << 8 | flg) % 31 == 0 { return data[(base + 2)...] }
+    return data
+  }
+
+  /// Raw DEFLATE (RFC 1951) through the Compression framework, bounded at `cap` output bytes.
+  private static func rawInflate(_ input: ArraySlice<UInt8>, cap: Int) -> [UInt8]? {
+    let src = Array(input)
+    var stream = compression_stream(dst_ptr: UnsafeMutablePointer<UInt8>(bitPattern: -1)!, dst_size: 0, src_ptr: UnsafePointer<UInt8>(bitPattern: -1)!, src_size: 0, state: nil)
+    guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else { return nil }
+    defer { compression_stream_destroy(&stream) }
+    var output: [UInt8] = []
+    var dst = [UInt8](repeating: 0, count: 64 * 1024)
+    let flags = Int32(COMPRESSION_STREAM_FINALIZE.rawValue)
+    return src.withUnsafeBufferPointer { srcBuffer -> [UInt8]? in
+      stream.src_ptr = srcBuffer.baseAddress ?? UnsafePointer<UInt8>(bitPattern: -1)!
+      stream.src_size = srcBuffer.count
+      while true {
+        let status: compression_status = dst.withUnsafeMutableBufferPointer { dstBuffer in
+          stream.dst_ptr = dstBuffer.baseAddress!
+          stream.dst_size = dstBuffer.count
+          let result = compression_stream_process(&stream, flags)
+          let produced = dstBuffer.count - stream.dst_size
+          if produced > 0 { output.append(contentsOf: dstBuffer[0..<produced]) }
+          return result
+        }
+        if output.count > cap { return nil }
+        switch status {
+        case COMPRESSION_STATUS_END: return output
+        case COMPRESSION_STATUS_OK: continue
+        default: return nil
+        }
+      }
+    }
   }
 }

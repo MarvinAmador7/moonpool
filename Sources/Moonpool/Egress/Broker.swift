@@ -23,6 +23,11 @@ public struct EgressOptions: Sendable {
   public var requestDeadline: Duration = .seconds(120)
   /// `<home>/egress.log` is rotated once (to `egress.log.1`) at this size.
   public var auditLogCap: UInt64 = 64 << 20
+  /// On an injected host, a compressed response body is read whole and inflated so it can be scanned for the
+  /// secret in the clear. This caps both the compressed bytes read and the inflated bytes produced; a body
+  /// (or its inflation) past it cannot be scanned safely and is withheld with `secret_echo`. It bounds a
+  /// decompression bomb.
+  public var maxDecodedScanBytes = 8 << 20
 
   public init() {}
 }
@@ -664,13 +669,16 @@ final class EgressConnection {
         message: "the upstream of capability '\(name)' answered \(status) with a redirect\(Self.redirectHost(location).map { " to \($0)" } ?? ""), and the broker neither follows nor passes on redirects",
         hint: "Request the final address directly if a capability covers it")
     }
-    if let secret {
-      let echoed = headers.contains { EchoScanner.contains(HTTPParse.bytes($0.value), secret) || EchoScanner.contains(Array($0.name.utf8), secret) }
-      if echoed || EchoScanner.contains(Array(reason.utf8), secret) {
-        throw Refusal(
-          status: 502, reason: "secret_echo", message: "the upstream of capability '\(name)' sent the host's credential back in a response header, so the response was withheld",
-          hint: "This endpoint reflects requests; it cannot be used through the broker")
-      }
+    // The secret and the encodings an echo of it could hide in (base64, hex, percent-encoding).
+    let needles = secret.map { SecretEcho.needles($0) }
+    func secretEcho(_ where_: String) -> Refusal {
+      Refusal(
+        status: 502, reason: "secret_echo", message: "the upstream of capability '\(name)' sent the host's credential back in \(where_), so the response was withheld",
+        hint: "This endpoint reflects requests; it cannot be used through the broker")
+    }
+    if let needles {
+      let echoed = headers.contains { EchoScanner.containsAny(HTTPParse.bytes($0.value), needles) || EchoScanner.containsAny(Array($0.name.utf8), needles) }
+      if echoed || EchoScanner.containsAny(Array(reason.utf8), needles) { throw secretEcho("a response header") }
     }
     let framing = try HTTPParse.responseFraming(headers, status: status, method: method)
     if case .length(let size) = framing, let limit = rule.rule.maxResponseBytes, size > limit {
@@ -703,13 +711,52 @@ final class EgressConnection {
     }
     if guestCloses { out += "Connection: close\r\n" }
     out += "\r\n"
+    let body = BodyReader(reader, framing: framing, strict: false, who: "upstream")
+
+    // On an injected host a compressed body cannot be scanned as it streams (the secret would reach the guest
+    // in compressed form, which it could inflate itself), so it is read whole, inflated and scanned in the
+    // clear before any of it is forwarded. The broker asks upstreams for `identity`; a body that comes back
+    // compressed anyway is read this way, bounded, and withheld if it cannot be inflated and scanned safely.
+    let contentEncoding = headers.last { $0.lower == "content-encoding" }?.value.trimmingCharacters(in: .whitespaces).lowercased()
+    if let needles, let encoding = contentEncoding, encoding != "identity", !encoding.isEmpty {
+      let cap = options.maxDecodedScanBytes
+      var buffer: [UInt8] = []
+      while true {
+        let next: [UInt8]?
+        do { next = try body.next(timeoutMs: stall) } catch is Refusal { throw RelayStop.upstream("sent a body with broken chunking") }
+        guard let piece = next else { break }
+        record.bytesIn += UInt64(piece.count)
+        if let limit = rule.rule.maxResponseBytes, UInt64(buffer.count) + UInt64(piece.count) > limit {
+          throw Refusal(
+            status: 502, reason: "too_large", message: "the upstream of capability '\(name)' answered with more than the \(limit) bytes the capability allows",
+            hint: "Ask for less, or ask the host to raise maxResponseBytes")
+        }
+        guard egress.spend(name, in: UInt64(piece.count)) else { throw Self.overBudget }
+        buffer += piece
+        if buffer.count > cap { throw secretEcho("a compressed body too large to scan safely") }
+      }
+      token?.end()
+      guard let inflated = ResponseBody.inflate(buffer, encoding: encoding, cap: cap) else {
+        throw secretEcho("a \(encoding) body the broker could not inflate to scan")
+      }
+      if EchoScanner.containsAny(inflated, needles) || EchoScanner.containsAny(buffer, needles) { throw secretEcho("a compressed response body") }
+      record.status = status
+      record.answered = true
+      try socket.write(HTTPParse.bytes(out), timeoutMs: guestStall)
+      if !buffer.isEmpty {
+        let wire = chunkedOut ? Array(String(buffer.count, radix: 16).utf8) + [13, 10] + buffer + [13, 10] : buffer
+        try socket.write(wire, timeoutMs: guestStall)
+      }
+      if chunkedOut { try socket.write(Array("0\r\n\r\n".utf8), timeoutMs: guestStall) }
+      return !guestCloses
+    }
+
     record.status = status
     record.answered = true
-    let body = BodyReader(reader, framing: framing, strict: false, who: "upstream")
     if body.finished { token?.end() }
     try socket.write(HTTPParse.bytes(out), timeoutMs: guestStall)
 
-    var scanner = secret.map { EchoScanner($0) }
+    var scanner = needles.map { EchoScanner($0) }
     var total: UInt64 = 0
     func forward(_ piece: [UInt8]) throws {
       guard !piece.isEmpty else { return }

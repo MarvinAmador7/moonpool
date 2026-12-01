@@ -1,5 +1,31 @@
+import Compression
 import Foundation
 import MoonpoolWire
+
+/// gzip (RFC 1952) for the tests, so a fake upstream can hide an echo of the secret in a compressed body.
+/// The DEFLATE payload is produced with the same Compression codec the broker inflates with; the trailer's
+/// CRC is left zero because the broker's raw inflate does not verify it.
+public enum Gzip {
+  public static func compress(_ data: [UInt8]) -> [UInt8] {
+    var out: [UInt8] = [0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xff]
+    out += rawDeflate(data)
+    let size = UInt32(truncatingIfNeeded: data.count)
+    out += [0, 0, 0, 0]
+    out += [UInt8(size & 0xff), UInt8((size >> 8) & 0xff), UInt8((size >> 16) & 0xff), UInt8((size >> 24) & 0xff)]
+    return out
+  }
+
+  private static func rawDeflate(_ data: [UInt8]) -> [UInt8] {
+    guard !data.isEmpty else { return [] }
+    var dst = [UInt8](repeating: 0, count: data.count + 4096)
+    let written = data.withUnsafeBufferPointer { src in
+      dst.withUnsafeMutableBufferPointer { d in
+        compression_encode_buffer(d.baseAddress!, d.count, src.baseAddress!, src.count, nil, COMPRESSION_ZLIB)
+      }
+    }
+    return Array(dst[0..<written])
+  }
+}
 
 /// A plain-HTTP server on 127.0.0.1 that stands in for an API, so the broker can be tested with no key and
 /// no network. It records what reached it; the tests assert on that.
@@ -12,6 +38,12 @@ import MoonpoolWire
 ///   GET  /v1/redirect     307 to another host
 ///   GET  /v1/close        a body delimited by closing the connection
 ///   GET  /v1/slow-echo    the request's x-api-key in the body, split across two writes
+///   GET  /v1/echo-b64     the request's x-api-key, base64-encoded, in the body
+///   GET  /v1/echo-hex     the request's x-api-key, hex-encoded, in the body
+///   GET  /v1/echo-pct     the request's x-api-key, percent-encoded, in the body
+///   GET  /v1/echo-gzip    the request's x-api-key inside a gzip-compressed body (Content-Encoding: gzip)
+///   GET  /v1/clean-gzip   a gzip-compressed body with no secret in it
+///   GET  /v1/echo-br      a body marked Content-Encoding: br, which the broker cannot inflate to scan
 ///   GET  /v1/stall        reads the request and never answers, to exercise the request deadline
 public final class FakeUpstream: Sendable {
   public struct Request: Sendable {
@@ -25,6 +57,9 @@ public final class FakeUpstream: Sendable {
       headers.filter { $0.name.lowercased() == name.lowercased() }.map(\.value)
     }
   }
+
+  /// The plaintext `/v1/clean-gzip` compresses, so a test can check the forwarded body inflates to it.
+  public static let cleanGzipPlain = #"{"ok":true,"note":"nothing secret in this compressed body"}"#
 
   public let port: UInt16
   private let listener: Int32
@@ -165,6 +200,30 @@ public final class FakeUpstream: Sendable {
       reply("200 OK", #"{"headers":"\#(all)"}"#)
     case "/v1/echo-header":
       reply("200 OK", "{}", "x-reflected: \(request.header("x-api-key").first ?? "none")\r\n")
+    case "/v1/echo-b64":
+      // The injected key reflected, base64-encoded, in the body.
+      let key = request.header("x-api-key").first ?? "none"
+      reply("200 OK", Data(Array(key.utf8)).base64EncodedString())
+    case "/v1/echo-hex":
+      let key = Array((request.header("x-api-key").first ?? "none").utf8)
+      reply("200 OK", key.map { String(format: "%02x", $0) }.joined())
+    case "/v1/echo-pct":
+      let key = Array((request.header("x-api-key").first ?? "none").utf8)
+      reply("200 OK", key.map { String(format: "%%%02X", $0) }.joined())
+    case "/v1/echo-gzip":
+      // The key reflected inside a gzip-compressed body, with Content-Encoding to match.
+      let key = request.header("x-api-key").first ?? "none"
+      let payload = Gzip.compress(Array(#"{"echoed":"\#(key)"}"#.utf8))
+      send(fd, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-encoding: gzip\r\ncontent-length: \(payload.count)\r\n\r\n")
+      send(fd, payload)
+    case "/v1/clean-gzip":
+      // A compressed body with no secret in it: the broker inflates it, finds nothing, and forwards it whole.
+      let payload = Gzip.compress(Array(FakeUpstream.cleanGzipPlain.utf8))
+      send(fd, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-encoding: gzip\r\ncontent-length: \(payload.count)\r\n\r\n")
+      send(fd, payload)
+    case "/v1/echo-br":
+      // A brotli body: the broker cannot inflate it to scan, so it must withhold it.
+      send(fd, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-encoding: br\r\ncontent-length: 5\r\n\r\nabcde")
     case "/v1/slow-echo":
       let key = Array((request.header("x-api-key").first ?? "none").utf8)
       send(fd, "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: \(key.count + 8)\r\n\r\n")
