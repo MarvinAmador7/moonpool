@@ -19,14 +19,23 @@ struct CompiledRule: Sendable {
   /// DER certificates from `caFile`.
   var anchors: [Data]?
   var allowPrivate: Bool
+  /// A blind CONNECT passthrough rule (§5.1, mode 3): no injection, no path or method matching, TLS not
+  /// terminated. Matched by the CONNECT target host, not by a request path.
+  var tunnel = false
 }
 
 struct CompiledPolicy: Sendable {
   var policy = EgressPolicy()
+  /// Base-URL capabilities, keyed by their path-segment name.
   var rules: [String: CompiledRule] = [:]
+  /// Tunnel capabilities, keyed by their (lowercased) host. A CONNECT is matched against this.
+  var tunnels: [String: CompiledRule] = [:]
   var names: [String] = []
   /// What the owner should know about the policy that is not an error.
   var warnings: [String] = []
+
+  /// The hosts tunnel rules allow, for a refusal that teaches which CONNECT targets are reachable.
+  var tunnelHosts: [String] { tunnels.keys.sorted() }
 }
 
 enum EgressNames {
@@ -177,14 +186,22 @@ enum EgressCompiler {
   static func compile(_ policy: EgressPolicy) throws -> CompiledPolicy {
     guard policy.rules.count <= 64 else { throw invalid("a policy holds at most 64 rules, got \(policy.rules.count)") }
     var compiled = CompiledPolicy(policy: policy)
+    var usedNames = Set<String>()
     for rule in policy.rules {
+      if rule.mode == "tunnel" {
+        try compileTunnel(rule, into: &compiled, usedNames: &usedNames)
+        continue
+      } else if let mode = rule.mode {
+        throw invalid("rule \(rule.name): unknown mode \(mode.debugDescription)", hint: #"the only mode is "tunnel"; a base-URL rule sets no mode"#)
+      }
       let name = rule.name
+      guard !usedNames.contains(name) else { throw invalid("two rules are named \(name)", hint: "a name picks one upstream") }
       guard EgressNames.validCapabilityName(name) else {
         throw invalid(
           "the rule name \(String(name.prefix(40)).debugDescription) is not valid",
           hint: "a name is the first path segment the guest uses: 1 to 32 of a-z, 0-9 and '-', not starting with '-'")
       }
-      guard compiled.rules[name] == nil else { throw invalid("two rules are named \(name)", hint: "a name picks one upstream") }
+      usedNames.insert(name)
       let (tls, host, port) = try parseUpstream(rule.upstream, rule: name)
       let allowPrivate = rule.allowPrivateAddress ?? false
       guard tls || allowPrivate else {
@@ -247,6 +264,58 @@ enum EgressCompiler {
       compiled.names.append(name)
     }
     return compiled
+  }
+
+  /// Compiles a `mode: "tunnel"` rule (§5.1, mode 3): a blind TLS passthrough to one host on port 443, with
+  /// no credential injection. The fields a tunnel cannot act on are refused rather than silently ignored, so
+  /// a rule written as if the broker could enforce more than it can fails closed.
+  private static func compileTunnel(_ rule: EgressRule, into compiled: inout CompiledPolicy, usedNames: inout Set<String>) throws {
+    guard let rawHost = rule.host, !rawHost.isEmpty else {
+      throw invalid("a tunnel rule needs a host", hint: #"for example {"host": "registry.npmjs.org", "mode": "tunnel"}"#)
+    }
+    guard rule.inject == nil else {
+      throw invalid(
+        "tunnel rule for \(rawHost): a tunnel injects no credential, so inject does nothing",
+        hint: "a tunnel is for credential-neutral hosts where every account is equally harmless; use base-URL mode to inject a secret")
+    }
+    guard rule.paths.isEmpty else {
+      throw invalid("tunnel rule for \(rawHost): a tunnel cannot match paths (TLS is opaque to the broker), so remove paths")
+    }
+    guard rule.methods == nil else {
+      throw invalid("tunnel rule for \(rawHost): a tunnel cannot match methods (TLS is opaque to the broker), so remove methods")
+    }
+    guard rule.strip == nil else {
+      throw invalid("tunnel rule for \(rawHost): a tunnel rewrites no headers, so strip does nothing")
+    }
+    guard rule.caFile == nil else {
+      throw invalid("tunnel rule for \(rawHost): the broker does not terminate TLS on a tunnel, so caFile does nothing")
+    }
+    // The host (and any port) is validated the same way a base-URL upstream's is, which also IPv6-brackets
+    // and warns on a private literal. A tunnel reaches port 443 by default; a non-443 port is accepted only
+    // with allowPrivateAddress, the same escape hatch base-URL mode uses for http:// and private addresses,
+    // for a local stand-in in tests or a service on the owner's own network.
+    let (_, host, port) = try parseUpstream("https://\(rawHost)", rule: rawHost)
+    let allowPrivate = rule.allowPrivateAddress ?? false
+    guard port == 443 || allowPrivate else {
+      throw invalid(
+        "tunnel rule for \(rawHost): a tunnel connects to port 443 only, got \(port)",
+        hint: "package registries serve HTTPS on 443; a non-443 port is accepted only with allowPrivateAddress")
+    }
+    // The name is a label (counters and the audit log), not a path segment, so it is the host itself. The
+    // stored rule carries this name too, so the counters key and the policy agree (the host may have been
+    // given with a port, which the name drops).
+    let name = host
+    guard !usedNames.contains(name) else { throw invalid("two rules are named \(name)", hint: "a name, or a tunnel host, picks one capability") }
+    usedNames.insert(name)
+    var labelled = rule
+    labelled.name = name
+    if let literal = IPAddress(literal: host), let why = literal.nonPublicReason, !allowPrivate {
+      compiled.warnings.append("tunnel rule for \(host): it is a \(why) address, so every CONNECT to it will be refused unless the rule sets allowPrivateAddress")
+    }
+    compiled.tunnels[host] = CompiledRule(
+      rule: labelled, tls: true, host: host, port: port, hostHeader: host, methods: [], paths: [], strip: [], injectHeader: nil,
+      injectPrefix: "", anchors: nil, allowPrivate: allowPrivate, tunnel: true)
+    compiled.names.append(name)
   }
 }
 

@@ -34,6 +34,9 @@ let usage = """
                                              "methods": ["POST"], "paths": ["/v1/messages"],
                                              "inject": {"secret": "ANTHROPIC_API_KEY", "header": "x-api-key"}}
                                             The guest then uses http://127.0.0.1:3128/anthropic/v1/messages
+                                            A tunnel rule (blind CONNECT passthrough, no injection, for a
+                                            package registry): {"host": "registry.npmjs.org", "mode": "tunnel"}
+                                            The guest then uses CONNECT registry.npmjs.org:443
 
     secret set NAME [--from-env VAR | --file PATH]
                                             store a secret for the broker to inject; the value is read from

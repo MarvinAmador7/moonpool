@@ -21,6 +21,12 @@ public struct EgressOptions: Sendable {
   /// timeouts above bound each step; this bounds the whole exchange. It is larger than those by design, to
   /// leave room for a long, legitimate streamed answer.
   public var requestDeadline: Duration = .seconds(120)
+  /// The most a single blind tunnel (a CONNECT passthrough, §5.1 mode 3) may stay open, start to end, even
+  /// while bytes keep flowing. A tunnel carries many HTTP requests over one TLS connection, so a large,
+  /// legitimate download can outlast `requestDeadline`; this bounds the whole tunnel instead. A tunnel still
+  /// open at this deadline is cut, so a guest cannot hold a park or stop back by keeping a tunnel open for
+  /// ever. A tunnel idle (no bytes either way) for `guestStallTimeout` is cut sooner. Both are host-side.
+  public var tunnelDeadline: Duration = .seconds(300)
   /// `<home>/egress.log` is rotated once (to `egress.log.1`) at this size.
   public var auditLogCap: UInt64 = 64 << 20
   /// On an injected host, a compressed response body is read whole and inflated so it can be scanned for the
@@ -385,6 +391,12 @@ final class EgressConnection {
       state.withLock { $0.armed = false }
       work.cancel()
     }
+    // A blind tunnel outlives the per-request deadline on purpose and runs its own idle and overall caps,
+    // so it disarms this watchdog once it commits to the passthrough.
+    let disarmRequestDeadline: () -> Void = {
+      state.withLock { $0.armed = false }
+      work.cancel()
+    }
     func deadlineRefusal() -> Refusal {
       Refusal(
         status: 504, reason: "deadline",
@@ -392,7 +404,7 @@ final class EgressConnection {
         hint: "a single brokered request and its response must finish end to end within the deadline; the host sets it (requestDeadline)")
     }
     do {
-      keep = try relay(&record, upstream: upstreamBox)
+      keep = try relay(&record, upstream: upstreamBox, disarmRequestDeadline: disarmRequestDeadline)
     } catch let refusal as Refusal {
       if !record.answered { refuse(refusal, &record) }
     } catch let stop as RelayStop {
@@ -480,7 +492,7 @@ final class EgressConnection {
     }
   }
 
-  private func relay(_ record: inout Record, upstream upstreamBox: Locked<UpstreamConnection?>) throws -> Bool {
+  private func relay(_ record: inout Record, upstream upstreamBox: Locked<UpstreamConnection?>, disarmRequestDeadline: () -> Void) throws -> Bool {
     // 1. The head, strictly.
     guard let head = try source.readHead(limit: HTTPLimits.head, deadline: Deadline(ms: ms(options.headTimeout)), who: "guest") else {
       throw Refusal(
@@ -490,6 +502,11 @@ final class EgressConnection {
     let (first, headers) = try HTTPParse.head(head)
     let (method, rawTarget) = try HTTPParse.requestLine(first)
     record.method = method
+    // CONNECT is a blind tunnel, not a base-URL request: it is matched by host against the tunnel allowlist
+    // and piped through without the broker ever seeing inside the TLS (§5.1, mode 3).
+    if method == "CONNECT" {
+      return try tunnel(authority: rawTarget, headers: headers, record: &record, upstream: upstreamBox, disarmRequestDeadline: disarmRequestDeadline)
+    }
     let target = try RequestTarget.parse(rawTarget, method: method)
     record.capability = target.capability
     record.path = target.path
@@ -891,6 +908,242 @@ final class EgressConnection {
     if scanner != nil { try forward(scanner!.finish()) }
     if chunkedOut { try socket.write(Array("0\r\n\r\n".utf8), timeoutMs: guestStall) }
     return !guestCloses
+  }
+
+  // MARK: Tunnel (CONNECT, §5.1 mode 3)
+
+  /// A blind TLS passthrough. The broker matches the CONNECT target host against the tunnel allowlist, pins
+  /// its address exactly as base-URL mode does, replies `200 Connection established`, and then pipes bytes
+  /// both ways without ever decrypting them. It enforces the byte caps, the budget and its own idle and
+  /// overall deadlines. It does NOT and CANNOT inject or strip a credential, scan for a secret echo, or see
+  /// the HTTP method or path inside the stream — those are opaque. A tunnel is safe only because its host is
+  /// credential-neutral (§5.3, rule 3), which is the owner's choice in allowing the rule, not something the
+  /// broker enforces inside the tunnel.
+  private func tunnel(
+    authority rawTarget: String, headers: [HTTPHeader], record: inout Record, upstream upstreamBox: Locked<UpstreamConnection?>,
+    disarmRequestDeadline: () -> Void
+  ) throws -> Bool {
+    let (host, port) = try Self.connectAuthority(rawTarget)
+    // A CONNECT has no body; a framing header on it is smuggling.
+    guard try HTTPParse.requestFraming(headers) == .none else {
+      throw Refusal.smuggling("a CONNECT request declares a body, which a tunnel never carries")
+    }
+
+    let policy = egress.policy
+    guard !policy.names.isEmpty else {
+      throw Refusal(
+        status: 403, reason: "no_policy", message: "this VM has no egress policy, so nothing outside it can be reached: no API, no registry, no name resolution",
+        hint: "Retrying or trying other addresses will not change that; ask the host to grant a capability (vm.setEgress)")
+    }
+    guard let rule = policy.tunnels[host] else {
+      let known = policy.tunnelHosts.isEmpty ? "" : "; tunnel hosts: \(policy.tunnelHosts.joined(separator: ", "))"
+      throw Refusal(
+        status: 405, reason: "connect",
+        message: "CONNECT to '\(host):\(port)' is refused: no tunnel rule allows that host\(known)",
+        hint: #"A tunnel rule ({"host": "\#(host)", "mode": "tunnel"}) lets a VM reach a credential-neutral host such as a package registry; base-URL capabilities are reached at http://127.0.0.1:3128/<capability>, not through CONNECT. Ask the host (vm.setEgress)"#)
+    }
+    record.capability = rule.rule.name
+    record.known = true
+    guard port == rule.port else {
+      throw Refusal(
+        status: 405, reason: "connect", message: "CONNECT to '\(host):\(port)' is refused: tunnel '\(rule.rule.name)' reaches port \(rule.port) only",
+        hint: "package registries serve HTTPS on 443; other ports are not tunnelled")
+    }
+    if let spent = egress.budgetExhausted() {
+      throw Refusal(
+        status: 403, reason: "budget", message: "this VM has used \(spent) of egress budget", hint: "The budget is set by the host; ask it for more (vm.setEgress)")
+    }
+
+    // The address: resolved here, checked, and connected to as that exact address — the same pinning as
+    // base-URL mode, including refusing a non-public or the host's own address unless the rule allows it.
+    let addresses = try HostResolver.resolve(rule.host)
+    if !rule.allowPrivate {
+      let own = HostResolver.ownAddresses()
+      for address in addresses {
+        let why = address.nonPublicReason ?? (own.contains(address) ? "this host's own" : nil)
+        if let why {
+          throw Refusal(
+            status: 403, reason: "private_address",
+            message: "tunnel '\(rule.rule.name)' points at \(address), a \(why) address, and the broker connects to public addresses only",
+            hint: "The host can allow it for this rule with allowPrivateAddress")
+        }
+      }
+    }
+    var upstream: UpstreamConnection?
+    var lastError: any Error = RelayStop.upstream("has no address")
+    for address in addresses.prefix(3) {
+      // Raw TCP: the guest's own TLS is carried end to end, so the broker terminates nothing.
+      let candidate = UpstreamConnection(address: address, port: rule.port, tls: nil)
+      do {
+        try candidate.start(timeoutMs: ms(options.connectTimeout))
+        upstream = candidate
+        break
+      } catch {
+        lastError = error
+      }
+    }
+    guard let upstream else { throw lastError }
+    // Committed to the tunnel now: stop the per-request deadline and run the tunnel's own idle and overall
+    // caps instead. From here the exchange is bounded by `pipe`, not by `requestDeadline`.
+    disarmRequestDeadline()
+    upstreamBox.withLock { $0 = upstream }
+    defer { upstream.cancel() }
+    record.upstream = "\(upstream.address)"
+
+    egress.countRequest(rule.rule.name)
+    try socket.write(Array("HTTP/1.1 200 Connection established\r\n\r\n".utf8), timeoutMs: ms(options.guestStallTimeout))
+    record.status = 200
+    record.answered = true
+    return pipe(upstream: upstream, rule: rule, record: &record)
+  }
+
+  /// Pipes an established tunnel both ways until either side closes, a byte cap or the budget is reached, or
+  /// an idle or overall deadline fires. Bytes are counted even though their content is opaque. Returns
+  /// `false` always: a CONNECT consumes its connection.
+  private func pipe(upstream: UpstreamConnection, rule: CompiledRule, record: inout Record) -> Bool {
+    let name = rule.rule.name
+    let maxUp = rule.rule.maxRequestBytes
+    let maxDown = rule.rule.maxResponseBytes
+    let idleNs = UInt64(max(1, ms(options.guestStallTimeout))) * 1_000_000
+    let overallNs = UInt64(max(1, ms(options.tunnelDeadline))) * 1_000_000
+    let start = DispatchTime.now().uptimeNanoseconds
+    let lastActivity = Locked(start)
+    let cutReason = Locked<String?>(nil)
+    let stop = Locked(false)
+    let setCut: @Sendable (String) -> Void = { reason in cutReason.withLock { if $0 == nil { $0 = reason } } }
+    let touch: @Sendable () -> Void = { lastActivity.withLock { $0 = DispatchTime.now().uptimeNanoseconds } }
+
+    // Idle + overall watchdog. It cancels the upstream, which ends the upstream->guest pump and triggers the
+    // teardown below (which records the cut and then closes the guest socket).
+    let watchdog = Thread {
+      while !stop.withLock({ $0 }) {
+        Thread.sleep(forTimeInterval: 0.2)
+        let now = DispatchTime.now().uptimeNanoseconds
+        if now &- start >= overallNs || now &- lastActivity.withLock({ $0 }) >= idleNs {
+          setCut("deadline")
+          // Cancelling the upstream ends the upstream->guest pump, which then runs the teardown below. The
+          // guest socket is not closed here: the teardown records the cut before the guest sees the close.
+          upstream.cancel()
+          return
+        }
+      }
+    }
+    watchdog.name = "moonpool.egress.tunnel.watchdog"
+    watchdog.stackSize = 256 * 1024
+    watchdog.start()
+
+    let sentUp = Locked<UInt64>(0)
+    let g2uDone = DispatchSemaphore(value: 0)
+    let stall = ms(options.upstreamStallTimeout)
+    let guestStall = ms(options.guestStallTimeout)
+    // Guest -> upstream, on its own thread. Any bytes the guest sent right after CONNECT are already in
+    // `source`'s buffer and are read first.
+    let g2u = Thread { [source, egress] in
+      do {
+        while true {
+          let piece = try source.read(max: 64 * 1024, timeoutMs: guestStall)
+          if piece.isEmpty { break }
+          touch()
+          let total = sentUp.withLock { $0 += UInt64(piece.count); return $0 }
+          if let maxUp, total > maxUp {
+            setCut("too_large")
+            break
+          }
+          guard egress.spend(name, out: UInt64(piece.count)) else {
+            setCut("budget")
+            break
+          }
+          try upstream.send(piece, timeoutMs: stall)
+        }
+      } catch {}
+      upstream.cancel()
+      g2uDone.signal()
+    }
+    g2u.name = "moonpool.egress.tunnel"
+    g2u.stackSize = 512 * 1024
+    g2u.start()
+
+    // Upstream -> guest, on this thread.
+    var received: UInt64 = 0
+    do {
+      while true {
+        let piece = try upstream.read(max: 64 * 1024, timeoutMs: stall)
+        if piece.isEmpty { break }
+        touch()
+        received += UInt64(piece.count)
+        if let maxDown, received > maxDown {
+          setCut("too_large")
+          break
+        }
+        guard egress.spend(name, in: UInt64(piece.count)) else {
+          setCut("budget")
+          break
+        }
+        try socket.write(piece, timeoutMs: guestStall)
+      }
+    } catch {}
+
+    // Tear down. The outcome is recorded first, before the guest can observe the close, so a caller that
+    // sees its tunnel end also sees the counter and the event. Then the guest socket is closed — a single
+    // full shutdown done here, which both ends the guest->upstream pump's read and lets the guest see EOF.
+    stop.withLock { $0 = true }
+    upstream.cancel()
+    record.bytesIn += received
+    if let reason = cutReason.withLock({ $0 }) {
+      record.reason = reason
+      let message: String
+      switch reason {
+      case "too_large":
+        message = "tunnel '\(name)' passed a byte cap and was cut"
+      case "budget":
+        message = Self.overBudget.message
+      default:
+        message = "tunnel '\(name)' was cut at the broker's tunnel deadline (idle or overall)"
+      }
+      egress.denied(capability: name, known: true, reason: reason, method: "CONNECT", path: nil, message: message)
+    }
+    socket.close()
+    g2uDone.wait()
+    record.bytesOut += sentUp.withLock { $0 }
+    return false
+  }
+
+  /// Parses a CONNECT target: authority-form `host:port` only. No scheme, path, userinfo, query or fragment.
+  private static func connectAuthority(_ target: String) throws(Refusal) -> (host: String, port: UInt16) {
+    guard target.utf8.count <= HTTPLimits.target else { throw .malformed("the CONNECT target is too long") }
+    guard !target.contains("/"), !target.contains("@"), !target.contains("?"), !target.contains("#") else {
+      throw Refusal(status: 400, reason: "connect", message: "a CONNECT target must be host:port and nothing else", hint: "for example CONNECT registry.npmjs.org:443")
+    }
+    let host: Substring
+    let portText: Substring
+    if target.hasPrefix("[") {
+      guard let close = target.firstIndex(of: "]") else { throw .malformed("the IPv6 literal in the CONNECT target has no closing bracket") }
+      host = target[target.index(after: target.startIndex)..<close]
+      let after = target[target.index(after: close)...]
+      guard after.hasPrefix(":") else {
+        throw Refusal(status: 400, reason: "connect", message: "a CONNECT target must be host:port", hint: "for example CONNECT [2606:4700::1111]:443")
+      }
+      portText = after.dropFirst()
+      guard case .v6? = IPAddress(literal: String(host)) else { throw .malformed("the CONNECT target brackets something that is not an IPv6 address") }
+    } else {
+      guard let colon = target.lastIndex(of: ":") else {
+        throw Refusal(status: 400, reason: "connect", message: "a CONNECT target must be host:port", hint: "for example CONNECT registry.npmjs.org:443")
+      }
+      host = target[..<colon]
+      portText = target[target.index(after: colon)...]
+    }
+    guard let port = UInt16(portText), port > 0 else {
+      throw Refusal(status: 400, reason: "connect", message: "the port in the CONNECT target is not a number from 1 to 65535", hint: nil)
+    }
+    let lowered = host.lowercased()
+    let hostBytes = Set("abcdefghijklmnopqrstuvwxyz0123456789.-:".utf8)
+    guard (1...253).contains(lowered.utf8.count), lowered.utf8.allSatisfy({ hostBytes.contains($0) }), !lowered.hasPrefix("."), !lowered.hasPrefix("-") else {
+      throw Refusal(status: 400, reason: "connect", message: "the host in the CONNECT target is not a host name or an IP address", hint: nil)
+    }
+    if lowered.contains(":"), !target.hasPrefix("[") {
+      throw Refusal(status: 400, reason: "connect", message: "an IPv6 address in a CONNECT target must be in brackets", hint: "for example CONNECT [2606:4700::1111]:443")
+    }
+    return (lowered, port)
   }
 
   /// The host of a `Location`, cut and cleaned, for the message. Never the path or the query.

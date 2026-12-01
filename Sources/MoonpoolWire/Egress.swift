@@ -25,17 +25,31 @@ public struct EgressInject: Codable, Sendable, Equatable {
   }
 }
 
-/// One capability.
+/// One capability. A rule is in base-URL mode (§5.1, mode 1) by default; `mode: "tunnel"` makes it a blind
+/// CONNECT passthrough (§5.1, mode 3) instead, for a credential-neutral host such as a package registry.
 public struct EgressRule: Codable, Sendable, Equatable {
-  /// The first path segment the guest uses: 1 to 32 of `a-z`, `0-9` and `-`.
+  /// The first path segment the guest uses: 1 to 32 of `a-z`, `0-9` and `-`. For a tunnel rule it is a
+  /// label only (the guest reaches a tunnel with `CONNECT host:443`, not through a path), and defaults to
+  /// the host.
   public var name: String
-  /// `https://host[:port]`, nothing after it. `http://` is accepted only with `allowPrivateAddress`.
+  /// `https://host[:port]`, nothing after it. `http://` is accepted only with `allowPrivateAddress`. Unused
+  /// by a tunnel rule.
   public var upstream: String
-  /// Allowed methods. Default: `GET`, `HEAD`, `POST`. `CONNECT` is never allowed.
+  /// `"tunnel"` for a blind TLS passthrough (CONNECT) rule; absent for base-URL mode. A tunnel does no
+  /// credential injection and cannot see inside the encrypted stream, so it is only for hosts where every
+  /// account is equally harmless (§5.3, rule 3).
+  public var mode: String?
+  /// The tunnel target host, for a `mode: "tunnel"` rule (a host name or IP; no port — a tunnel reaches
+  /// port 443 only). Unused in base-URL mode.
+  public var host: String?
+  /// Allowed methods. Default: `GET`, `HEAD`, `POST`. `CONNECT` is never allowed. Unused by a tunnel rule,
+  /// which cannot see the method inside TLS.
   public var methods: [String]?
   /// Allowed paths on the upstream, without the query. `*` matches within one segment, `**` across segments.
+  /// Unused by a tunnel rule, which cannot see the path inside TLS.
   public var paths: [String]
-  /// The identity the host pins. Without it nothing is added; the guest's credentials are stripped all the same.
+  /// The identity the host pins. Without it nothing is added; the guest's credentials are stripped all the
+  /// same. A tunnel rule injects nothing and must not set it.
   public var inject: EgressInject?
   /// More request headers to remove, besides the credential headers that are always removed.
   public var strip: [String]?
@@ -43,11 +57,12 @@ public struct EgressRule: Codable, Sendable, Equatable {
   /// tests against a local stand-in and for a service on the host's own network that the owner chose.
   public var allowPrivateAddress: Bool?
   /// A host file of PEM certificates. When set, the upstream's certificate must chain to one of them and
-  /// the system roots are not used.
+  /// the system roots are not used. Unused by a tunnel rule (the broker does not terminate TLS on a tunnel).
   public var caFile: String?
-  /// The most one request body may hold. Default: no limit besides the VM's budget.
+  /// The most one request body may hold (base-URL mode), or the most a tunnel may send upstream in all.
+  /// Default: no limit besides the VM's budget.
   public var maxRequestBytes: UInt64?
-  /// The most one response body may hold.
+  /// The most one response body may hold (base-URL mode), or the most a tunnel may receive in all.
   public var maxResponseBytes: UInt64?
 
   public init(
@@ -57,6 +72,8 @@ public struct EgressRule: Codable, Sendable, Equatable {
   ) {
     self.name = name
     self.upstream = upstream
+    self.mode = nil
+    self.host = nil
     self.methods = methods
     self.paths = paths
     self.inject = inject
@@ -65,6 +82,49 @@ public struct EgressRule: Codable, Sendable, Equatable {
     self.caFile = caFile
     self.maxRequestBytes = maxRequestBytes
     self.maxResponseBytes = maxResponseBytes
+  }
+
+  /// A tunnel rule: a blind TLS passthrough (CONNECT) to `host` on port 443, with no credential injection.
+  /// For a credential-neutral host where every account is equally harmless — a package registry such as
+  /// `registry.npmjs.org`, `pypi.org` or `crates.io`.
+  public static func tunnel(
+    host: String, allowPrivateAddress: Bool? = nil, maxRequestBytes: UInt64? = nil, maxResponseBytes: UInt64? = nil
+  ) -> EgressRule {
+    var rule = EgressRule(name: host, upstream: "", paths: [])
+    rule.mode = "tunnel"
+    rule.host = host
+    rule.allowPrivateAddress = allowPrivateAddress
+    rule.maxRequestBytes = maxRequestBytes
+    rule.maxResponseBytes = maxResponseBytes
+    return rule
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case name, upstream, mode, host, methods, paths, inject, strip, allowPrivateAddress, caFile, maxRequestBytes, maxResponseBytes
+  }
+
+  /// A base-URL rule needs `name`, `upstream` and `paths`; a tunnel rule needs only `host` (and `name`
+  /// defaults to it), so those three are optional when `mode` is `"tunnel"`.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    mode = try container.decodeIfPresent(String.self, forKey: .mode)
+    host = try container.decodeIfPresent(String.self, forKey: .host)
+    if mode == "tunnel" {
+      name = try container.decodeIfPresent(String.self, forKey: .name) ?? host ?? ""
+      upstream = try container.decodeIfPresent(String.self, forKey: .upstream) ?? ""
+      paths = try container.decodeIfPresent([String].self, forKey: .paths) ?? []
+    } else {
+      name = try container.decode(String.self, forKey: .name)
+      upstream = try container.decode(String.self, forKey: .upstream)
+      paths = try container.decode([String].self, forKey: .paths)
+    }
+    methods = try container.decodeIfPresent([String].self, forKey: .methods)
+    inject = try container.decodeIfPresent(EgressInject.self, forKey: .inject)
+    strip = try container.decodeIfPresent([String].self, forKey: .strip)
+    allowPrivateAddress = try container.decodeIfPresent(Bool.self, forKey: .allowPrivateAddress)
+    caFile = try container.decodeIfPresent(String.self, forKey: .caFile)
+    maxRequestBytes = try container.decodeIfPresent(UInt64.self, forKey: .maxRequestBytes)
+    maxResponseBytes = try container.decodeIfPresent(UInt64.self, forKey: .maxResponseBytes)
   }
 }
 

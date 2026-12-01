@@ -363,6 +363,43 @@ private let host = "Host: 127.0.0.1:3128\r\n"
     }
   }
 
+  @Test func `a tunnel rule compiles and keeps only what a blind passthrough can act on`() throws {
+    let compiled = try EgressCompiler.compile(
+      EgressPolicy(rules: [
+        EgressRule(name: "anthropic", upstream: "https://api.anthropic.com", paths: ["/v1/**"], inject: .init(secret: "K", header: "x-api-key")),
+        EgressRule.tunnel(host: "registry.npmjs.org"),
+        EgressRule.tunnel(host: "127.0.0.1:8443", allowPrivateAddress: true),
+      ]))
+    // The base-URL capability stays keyed by name; the tunnels are keyed by host.
+    #expect(compiled.rules.keys.sorted() == ["anthropic"] && compiled.tunnels.keys.sorted() == ["127.0.0.1", "registry.npmjs.org"])
+    let npm = try #require(compiled.tunnels["registry.npmjs.org"])
+    #expect(npm.tunnel && npm.host == "registry.npmjs.org" && npm.port == 443 && npm.injectHeader == nil && npm.paths.isEmpty && !npm.allowPrivate)
+    #expect(compiled.tunnels["127.0.0.1"]?.port == 8443 && compiled.tunnels["127.0.0.1"]?.allowPrivate == true)
+    #expect(compiled.names.contains("registry.npmjs.org") && compiled.tunnelHosts == ["127.0.0.1", "registry.npmjs.org"])
+
+    // A tunnel rule round-trips through JSON as `{host, mode}`, and a tunnel reached from the SDK shape is
+    // equal to the one the factory makes.
+    let json = Data(#"{"host":"pypi.org","mode":"tunnel"}"#.utf8)
+    #expect(try WireJSON.decode(EgressRule.self, from: json) == EgressRule.tunnel(host: "pypi.org"))
+  }
+
+  @Test func `a tunnel rule that asks for more than a blind tunnel can do is refused`() {
+    let bad: [EgressPolicy] = [
+      EgressPolicy(rules: [{ var r = EgressRule.tunnel(host: "registry.npmjs.org"); r.inject = .init(secret: "K", header: "x-api-key"); return r }()]),
+      EgressPolicy(rules: [{ var r = EgressRule.tunnel(host: "registry.npmjs.org"); r.paths = ["/**"]; return r }()]),
+      EgressPolicy(rules: [{ var r = EgressRule.tunnel(host: "registry.npmjs.org"); r.methods = ["GET"]; return r }()]),
+      EgressPolicy(rules: [{ var r = EgressRule.tunnel(host: "registry.npmjs.org"); r.caFile = "/x.pem"; return r }()]),
+      EgressPolicy(rules: [EgressRule.tunnel(host: "registry.npmjs.org:8443")]),  // non-443 without allowPrivateAddress
+      EgressPolicy(rules: [EgressRule.tunnel(host: "")]),  // no host
+      EgressPolicy(rules: [{ var r = EgressRule(name: "x", upstream: "https://x.example", paths: ["/"]); r.mode = "socks"; return r }()]),  // unknown mode
+      // A tunnel host must not collide with a base-URL capability name.
+      EgressPolicy(rules: [EgressRule(name: "localhost", upstream: "https://x.example", paths: ["/"]), EgressRule.tunnel(host: "localhost", allowPrivateAddress: true)]),
+    ]
+    for policy in bad {
+      #expect("\(policy.rules.map { $0.host ?? $0.name })") { try EgressCompiler.compile(policy) } throws: { ($0 as? MoonpoolError)?.code == .invalid }
+    }
+  }
+
   @Test func `a rule at a private literal is accepted with a warning, and http only with the switch`() throws {
     let warned = try EgressCompiler.compile(rule { $0.upstream = "https://169.254.169.254" })
     #expect(warned.warnings.count == 1 && warned.warnings[0].contains("link-local"))
@@ -854,6 +891,124 @@ private let host = "Host: 127.0.0.1:3128\r\n"
     #expect(await fixture.waitForEvents(1).first?.reason == "deadline")
     // A quick request after it still works: the deadline watchdog left the broker healthy.
     #expect(try fixture.exchange("GET /api/v1/models HTTP/1.1\r\n\(host)\r\n")?.status == 200)
+    await fixture.stop()
+  }
+}
+
+@Suite struct EgressTunnelTests {
+  /// A tunnel rule pointing at the fixture's plain-HTTP stand-in (reached blind over a non-443 port, which
+  /// the owner opens with allowPrivateAddress). The broker never parses what crosses it.
+  private static func tunnel(_ upstream: FakeUpstream, maxRequestBytes: UInt64? = nil, maxResponseBytes: UInt64? = nil) -> EgressRule {
+    EgressRule.tunnel(host: "127.0.0.1:\(upstream.port)", allowPrivateAddress: true, maxRequestBytes: maxRequestBytes, maxResponseBytes: maxResponseBytes)
+  }
+
+  @Test func `a tunnel pipes bytes both ways, injecting and rewriting nothing`() async throws {
+    let fixture = try await EgressFixture(rules: { [Self.tunnel($0)] })
+    let guest = try fixture.dial()
+    guest.send("CONNECT 127.0.0.1:\(fixture.upstream.port) HTTP/1.1\r\nHost: 127.0.0.1:\(fixture.upstream.port)\r\n\r\n")
+    #expect(try #require(guest.response()).status == 200)
+    // Through the opaque tunnel the guest speaks its own HTTP to the stand-in.
+    guest.send("GET /v1/models HTTP/1.1\r\nHost: registry.example\r\nx-api-key: sk-mine\r\n\r\n")
+    let answer = try #require(guest.response())
+    #expect(answer.status == 200 && answer.text.contains(#""path":"/v1/models""#))
+    // The stand-in saw the request verbatim: no host rewrite, no injected or stripped credential, no echo scan.
+    let seen = try #require(fixture.upstream.requests.last)
+    #expect(seen.header("host") == ["registry.example"] && seen.header("x-api-key") == ["sk-mine"])
+
+    let status = fixture.vm.egressStatus
+    #expect(status.capabilities.map(\.name) == ["127.0.0.1"] && status.capabilities[0].requests == 1 && status.capabilities[0].denied == 0)
+    #expect(status.capabilities[0].bytesOut > 0 && status.capabilities[0].bytesIn > 0 && status.used.requests == 1)
+    // The audit log records the tunnel as a CONNECT, with no path and no secret.
+    let home = fixture.sandbox.home
+    var log = ""
+    for _ in 0..<100 where log.isEmpty {
+      try await Task.sleep(for: .milliseconds(10))
+      log = (try? String(contentsOf: home.appendingPathComponent("egress.log"), encoding: .utf8)) ?? ""
+    }
+    #expect(log.contains(#""method":"CONNECT""#) && !log.contains("sk-mine"))
+    await fixture.stop()
+  }
+
+  @Test func `CONNECT without a matching tunnel rule is refused with a teaching error`() async throws {
+    let fixture = try await EgressFixture(rules: { [EgressFixture.rule($0), Self.tunnel($0)] })
+    // A base-URL capability and a tunnel coexist; CONNECT to an unlisted host is refused and teaches.
+    let refused = try #require(try fixture.exchange("CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n"))
+    #expect(refused.status == 405 && refused.header("x-moonpool-denied") == "connect")
+    #expect(refused.text.contains("no tunnel rule allows that host") && refused.text.contains("tunnel hosts: 127.0.0.1"))
+    #expect(refused.text.contains("mode") && refused.text.contains("tunnel") && refused.text.contains("vm.setEgress"))
+    // A wrong port to an allowlisted host is refused too.
+    let wrongPort = try #require(try fixture.exchange("CONNECT 127.0.0.1:1 HTTP/1.1\r\nHost: x\r\n\r\n"))
+    #expect(wrongPort.status == 405 && wrongPort.header("x-moonpool-denied") == "connect" && wrongPort.text.contains("port"))
+    // The unlisted CONNECT counted as deniedOther (no capability), the wrong port against the tunnel.
+    let status = fixture.vm.egressStatus
+    #expect(status.deniedOther == 1 && (status.capabilities.first { $0.name == "127.0.0.1" }?.denied ?? 0) == 1)
+    #expect(fixture.upstream.requests.isEmpty)
+    await fixture.stop()
+  }
+
+  @Test func `setting a tunnel policy is accepted, not answered unsupported`() async throws {
+    let fixture = try await EgressFixture(rules: { _ in [] })
+    // It used to answer unsupported; now it compiles and is kept and reported.
+    try await fixture.vm.setEgress(EgressPolicy(rules: [EgressRule.tunnel(host: "registry.npmjs.org")]))
+    let status = fixture.vm.egressStatus
+    #expect(status.policy.rules.first?.mode == "tunnel" && status.policy.rules.first?.host == "registry.npmjs.org")
+    #expect(status.capabilities.map(\.name) == ["registry.npmjs.org"])
+    await fixture.stop()
+  }
+
+  @Test func `a tunnel to a non-public address is refused`() async throws {
+    let fixture = try await EgressFixture(rules: { _ in [EgressRule.tunnel(host: "169.254.169.254")] })
+    let refused = try #require(try fixture.exchange("CONNECT 169.254.169.254:443 HTTP/1.1\r\nHost: x\r\n\r\n"))
+    #expect(refused.status == 403 && refused.header("x-moonpool-denied") == "private_address" && refused.text.contains("allowPrivateAddress"))
+    #expect(await fixture.waitForEvents(1).first?.reason == "private_address")
+    #expect(fixture.vm.egressStatus.capabilities[0].denied == 1)
+    await fixture.stop()
+  }
+
+  @Test func `a tunnel counts as one request against the budget`() async throws {
+    let fixture = try await EgressFixture(rules: { [Self.tunnel($0)] }, budget: EgressBudget(requests: 1))
+    let guest = try fixture.dial()
+    guest.send("CONNECT 127.0.0.1:\(fixture.upstream.port) HTTP/1.1\r\n\r\n")
+    #expect(guest.response()?.status == 200)
+    guest.send("GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n")
+    #expect(guest.response()?.status == 200)
+    // A second tunnel is over budget before anything upstream is dialed.
+    let second = try #require(try fixture.exchange("CONNECT 127.0.0.1:\(fixture.upstream.port) HTTP/1.1\r\n\r\n"))
+    #expect(second.status == 403 && second.header("x-moonpool-denied") == "budget" && second.text.contains("1 requests"))
+    await fixture.stop()
+  }
+
+  @Test func `a tunnel enforces its response byte cap`() async throws {
+    let fixture = try await EgressFixture(rules: { [Self.tunnel($0, maxResponseBytes: 5)] })
+    let guest = try fixture.dial()
+    guest.send("CONNECT 127.0.0.1:\(fixture.upstream.port) HTTP/1.1\r\n\r\n")
+    #expect(guest.response()?.status == 200)
+    // The stand-in's reply is well over 5 bytes, so the tunnel is cut before a full response arrives.
+    guest.send("GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n")
+    #expect(guest.response() == nil)
+    #expect(fixture.vm.egressStatus.capabilities[0].denied == 1)
+    #expect(await fixture.waitForEvents(1).first?.reason == "too_large")
+    await fixture.stop()
+  }
+
+  @Test func `a tunnel is cut at the broker's tunnel deadline`() async throws {
+    var options = MoonpoolOptions()
+    options.egress.tunnelDeadline = .milliseconds(400)
+    let fixture = try await EgressFixture(rules: { [Self.tunnel($0)] }, options: options)
+    let guest = try fixture.dial()
+    guest.send("CONNECT 127.0.0.1:\(fixture.upstream.port) HTTP/1.1\r\n\r\n")
+    #expect(guest.response()?.status == 200)
+    let watch = Stopwatch()
+    // /v1/stall makes the stand-in read the request and never answer; the tunnel is cut at the overall cap.
+    guest.send("GET /v1/stall HTTP/1.1\r\nHost: x\r\n\r\n")
+    #expect(guest.response() == nil)
+    #expect(watch.ms < 3000, "took \(watch.ms) ms")
+    #expect(fixture.vm.egressStatus.capabilities[0].denied == 1)
+    #expect(await fixture.waitForEvents(1).first?.reason == "deadline")
+    // A quick tunnel after it still works: the watchdog left the broker healthy.
+    let after = try fixture.dial()
+    after.send("CONNECT 127.0.0.1:\(fixture.upstream.port) HTTP/1.1\r\n\r\n")
+    #expect(after.response()?.status == 200)
     await fixture.stop()
   }
 }
