@@ -247,6 +247,8 @@ final class EgressConnection {
     var method: String?
     var path: String?
     var queryBytes: Int?
+    /// Credential query parameters stripped on an injected host, or `nil` when none were.
+    var queryStripped: Int?
     var upstream: String?
     var bytesOut: UInt64 = 0
     var bytesIn: UInt64 = 0
@@ -331,7 +333,8 @@ final class EgressConnection {
     egress.host.audit.append(
       EgressAudit.Line(
         at: Date(), vm: egress.vm, capability: record.capability.map { String($0.prefix(64)) }, method: record.method,
-        path: record.path.map { String($0.prefix(256)) }, queryBytes: record.queryBytes, status: record.status, reason: record.reason,
+        path: record.path.map { String($0.prefix(256)) }, queryBytes: record.queryBytes, queryStripped: record.queryStripped,
+        status: record.status, reason: record.reason,
         upstream: record.upstream, bytesOut: record.bytesOut, bytesIn: record.bytesIn, ms: watch.ms))
     return keep
   }
@@ -492,7 +495,18 @@ final class EgressConnection {
       for name in header.value.split(separator: ",") { nominated.insert(name.trimmingCharacters(in: .whitespaces).lowercased()) }
     }
     let guestCloses = nominated.contains("close")
-    var out = "\(method) \(target.path)\(target.query.map { "?" + $0 } ?? "") HTTP/1.1\r\nHost: \(rule.hostHeader)\r\n"
+    // On a host with an injected identity the guest's own query-string credentials are stripped, the same way
+    // its credential headers are: the guest does not choose the identity a request is made with. On a tunnel
+    // or plain host (no inject) the query is forwarded untouched.
+    var forwardQuery = target.query
+    if secret != nil, let query = target.query {
+      let (clean, removed) = EgressNames.stripCredentialParams(query)
+      if removed > 0 {
+        forwardQuery = clean.isEmpty ? nil : clean
+        record.queryStripped = removed
+      }
+    }
+    var out = "\(method) \(target.path)\(forwardQuery.map { "?" + $0 } ?? "") HTTP/1.1\r\nHost: \(rule.hostHeader)\r\n"
     for header in headers {
       let lower = header.lower
       if EgressNames.hopHeaders.contains(lower) || EgressNames.credentialHeaders.contains(lower) || EgressNames.forwardingHeaders.contains(lower)

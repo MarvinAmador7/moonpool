@@ -419,6 +419,40 @@ private let host = "Host: 127.0.0.1:3128\r\n"
     await fixture.stop()
   }
 
+  @Test func `query-string credentials are stripped on an injected host, kept on a tunnel`() async throws {
+    let fixture = try await EgressFixture(rules: { upstream in
+      [
+        EgressFixture.rule(upstream),  // "api": injects x-api-key
+        EgressRule(name: "pub", upstream: upstream.url, paths: ["/v1/**"], allowPrivateAddress: true),  // no inject
+      ]
+    })
+    // On the injected host the guest's own query credentials go; ordinary parameters stay, in order.
+    let injected = try #require(try fixture.exchange(
+      "GET /api/v1/models?token=sk-attacker&beta=1&api_key=xyz&SIG=abc&keep=yes HTTP/1.1\r\n\(host)\r\n"))
+    #expect(injected.status == 200)
+    #expect(fixture.upstream.requests.last?.target == "/v1/models?beta=1&keep=yes")
+    // A `;` separator does not smuggle a credential past the split.
+    _ = try fixture.exchange("GET /api/v1/models?a=1;access_token=sk-x HTTP/1.1\r\n\(host)\r\n")
+    #expect(fixture.upstream.requests.last?.target == "/v1/models?a=1")
+    // When every parameter is a credential, the query is dropped entirely.
+    _ = try fixture.exchange("GET /api/v1/models?key=sk-only HTTP/1.1\r\n\(host)\r\n")
+    #expect(fixture.upstream.requests.last?.target == "/v1/models")
+
+    // On a tunnel host (no injected identity) the query is forwarded untouched.
+    _ = try fixture.exchange("GET /pub/v1/models?token=sk-mine&x=2 HTTP/1.1\r\n\(host)\r\n")
+    #expect(fixture.upstream.requests.last?.target == "/v1/models?token=sk-mine&x=2")
+
+    // The log records how many were stripped, never their names or values.
+    let home = fixture.sandbox.home
+    var log = ""
+    for _ in 0..<100 where log.split(separator: "\n").count < 4 {
+      try await Task.sleep(for: .milliseconds(10))
+      log = (try? String(contentsOf: home.appendingPathComponent("egress.log"), encoding: .utf8)) ?? ""
+    }
+    #expect(log.contains(#""queryStripped":3"#) && !log.contains("sk-attacker") && !log.contains("token"))
+    await fixture.stop()
+  }
+
   @Test func `an authorization header gets the Bearer form`() async throws {
     let fixture = try await EgressFixture(rules: { upstream in
       [EgressRule(name: "openai", upstream: upstream.url, paths: ["/v1/**"], inject: .init(secret: "API_KEY", header: "Authorization"), strip: ["OpenAI-Organization"], allowPrivateAddress: true)]

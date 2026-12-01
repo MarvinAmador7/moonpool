@@ -42,6 +42,28 @@ enum EgressNames {
   ]
   /// Headers a client could use to speak for another address.
   static let forwardingHeaders: Set<String> = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "via"]
+  /// Query-string parameter names that carry a credential. On a host with an injected identity the broker
+  /// drops any query parameter whose name (the part before `=`), compared without case, is one of these —
+  /// the same reasoning as the credential headers: the guest never chooses the identity a request is made
+  /// with, whether it tries through a header or through the query string (SPEC §5.2, rule 3). The name is
+  /// matched as the guest wrote it; a percent-encoded name is not decoded first.
+  static let credentialParams: Set<String> = [
+    "api_key", "apikey", "api-key", "access_token", "accesstoken", "auth_token", "token", "key", "auth",
+    "sig", "signature", "password", "passwd", "pwd", "secret", "client_secret", "private_key",
+  ]
+
+  /// Removes credential parameters from a raw query string (the part after `?`, without it). Parameters are
+  /// split on both `&` and `;`, and the survivors are rejoined with `&`; a dropped parameter's value never
+  /// reaches the upstream. Returns the cleaned query and how many parameters were removed.
+  static func stripCredentialParams(_ query: String) -> (query: String, removed: Int) {
+    var kept: [Substring] = []
+    var removed = 0
+    for part in query.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "&" || $0 == ";" }) {
+      let name = part.prefix { $0 != "=" }
+      if credentialParams.contains(name.lowercased()) { removed += 1 } else { kept.append(part) }
+    }
+    return (kept.joined(separator: "&"), removed)
+  }
   /// Response headers the guest does not get.
   static let responseDrop: Set<String> = [
     "connection", "keep-alive", "proxy-connection", "proxy-authenticate", "te", "trailer", "transfer-encoding", "upgrade",
@@ -318,6 +340,9 @@ final class EgressAudit: Sendable {
     var method: String?
     var path: String?
     var queryBytes: Int?
+    /// Credential parameters removed from the query string of a request to an injected host. Absent when
+    /// none were removed or the host injects no identity. Never the names or the values themselves.
+    var queryStripped: Int?
     /// The status the guest was given.
     var status: Int
     /// Set when the broker refused or failed the request itself.
