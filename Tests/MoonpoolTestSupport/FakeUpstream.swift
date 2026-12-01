@@ -12,6 +12,7 @@ import MoonpoolWire
 ///   GET  /v1/redirect     307 to another host
 ///   GET  /v1/close        a body delimited by closing the connection
 ///   GET  /v1/slow-echo    the request's x-api-key in the body, split across two writes
+///   GET  /v1/stall        reads the request and never answers, to exercise the request deadline
 public final class FakeUpstream: Sendable {
   public struct Request: Sendable {
     public var method: String
@@ -174,6 +175,10 @@ public final class FakeUpstream: Sendable {
       send(fd, "HTTP/1.1 307 Temporary Redirect\r\nlocation: https://evil.example/steal?x=1\r\ncontent-length: 0\r\n\r\n")
     case "/v1/close":
       send(fd, "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\n\r\nuntil the close")
+    case "/v1/stall":
+      // Reads the request and then never answers, holding the connection open. Only the broker's total
+      // request deadline ends the exchange; without it the guest would wait out the upstream stall timeout.
+      Thread.sleep(forTimeInterval: 5)
     default:
       reply("200 OK", #"{"ok":true,"path":"\#(path)"}"#)
     }

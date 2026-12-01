@@ -713,4 +713,25 @@ private let host = "Host: 127.0.0.1:3128\r\n"
     #expect(fixture.vm.egressStatus.capabilities[0].denied == 0)
     await fixture.stop()
   }
+
+  @Test func `a stalled upstream is cut at the request deadline`() async throws {
+    var options = MoonpoolOptions()
+    // Well under the upstream stall timeout, so the deadline is what ends the exchange, not that timeout.
+    options.egress.requestDeadline = .milliseconds(300)
+    let fixture = try await EgressFixture(options: options)
+    // The upstream reads the request and then holds the connection open without answering (5 s). Without a
+    // total deadline the guest would wait out the 600 s upstream stall timeout.
+    let watch = Stopwatch()
+    let response = try #require(try fixture.exchange("GET /api/v1/stall HTTP/1.1\r\n\(host)\r\n"))
+    #expect(response.status == 504 && response.header("x-moonpool-denied") == "deadline")
+    #expect(response.text.contains("egress_denied") && response.text.contains("request deadline"))
+    // It was cut at the deadline, not left to the much longer stall timeout.
+    #expect(watch.ms < 3000, "took \(watch.ms) ms")
+    // The cut is counted and reported like any other broker-enforced limit.
+    #expect(fixture.vm.egressStatus.capabilities[0].denied == 1)
+    #expect(await fixture.waitForEvents(1).first?.reason == "deadline")
+    // A quick request after it still works: the deadline watchdog left the broker healthy.
+    #expect(try fixture.exchange("GET /api/v1/models HTTP/1.1\r\n\(host)\r\n")?.status == 200)
+    await fixture.stop()
+  }
 }

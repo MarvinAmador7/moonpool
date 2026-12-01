@@ -14,6 +14,13 @@ public struct EgressOptions: Sendable {
   public var connectTimeout: Duration = .seconds(15)
   /// How long an upstream may send nothing, before its answer and inside it.
   public var upstreamStallTimeout: Duration = .seconds(600)
+  /// The most a single brokered request and its response may take, start to end: from the moment the
+  /// request is read off a guest connection until its last response byte is written back. A request still
+  /// in flight at this deadline is cut — the upstream connection is dropped and the guest is told — so a
+  /// guest cannot hold a park or stop back by keeping one request open for ever. The per-read and idle
+  /// timeouts above bound each step; this bounds the whole exchange. It is larger than those by design, to
+  /// leave room for a long, legitimate streamed answer.
+  public var requestDeadline: Duration = .seconds(120)
   /// `<home>/egress.log` is rotated once (to `egress.log.1`) at this size.
   public var auditLogCap: UInt64 = 64 << 20
 
@@ -252,27 +259,68 @@ final class EgressConnection {
   /// How the body pump ended.
   private enum PumpEnd { case done, refused(Refusal), stopped }
 
+  /// The total request deadline (SPEC §5.2). When it fires it drops the upstream and stops reading from the
+  /// guest, so the blocked step throws and the request ends; `fired` tells `serve` to cut was the deadline.
+  private struct Deadlined { var armed = true; var fired = false }
+
   private func serve() -> Bool {
     let watch = Stopwatch()
     var record = Record()
     var keep = false
+    // A watchdog on the whole exchange. It drops the upstream (so an upstream read or send fails) and stops
+    // the guest's read side (so a body read fails), while leaving the guest's write side open so the refusal
+    // below can still reach it. The `armed` flag, taken under the same lock the watchdog takes, keeps a late
+    // firing from touching the next request on a reused keep-alive connection.
+    let state = Locked(Deadlined())
+    let upstreamBox = Locked<UpstreamConnection?>(nil)
+    let work = DispatchWorkItem { [socket] in
+      state.withLock { state in
+        guard state.armed else { return }
+        state.fired = true
+        upstreamBox.withLock { $0 }?.cancel()
+        socket.stopReading()
+      }
+    }
+    DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(max(1, ms(options.requestDeadline))), execute: work)
+    defer {
+      state.withLock { $0.armed = false }
+      work.cancel()
+    }
+    func deadlineRefusal() -> Refusal {
+      Refusal(
+        status: 504, reason: "deadline",
+        message: "the request to capability '\(record.capability ?? "?")' did not complete within the broker's request deadline and was cut",
+        hint: "a single brokered request and its response must finish end to end within the deadline; the host sets it (requestDeadline)")
+    }
     do {
-      keep = try relay(&record)
+      keep = try relay(&record, upstream: upstreamBox)
     } catch let refusal as Refusal {
       if !record.answered { refuse(refusal, &record) }
     } catch let stop as RelayStop {
+      let fired = state.withLock { $0.fired }
       switch stop {
       case .guest(let what):
-        record.reason = "guest: \(what)"
-        record.status = record.status == 0 ? 499 : record.status
+        if fired, !record.answered {
+          refuse(deadlineRefusal(), &record)
+        } else {
+          record.reason = fired ? "deadline" : "guest: \(what)"
+          record.status = record.status == 0 ? 499 : record.status
+        }
       case .upstream(let what):
         if !record.answered {
-          let name = record.capability ?? "?"
-          refuse(
-            Refusal(
-              status: 502, reason: "upstream", message: "the upstream of capability '\(name)' \(what)",
-              hint: "this is a failure between the host and the upstream, not a refusal; it may work if tried again", denied: false),
-            &record)
+          if fired {
+            refuse(deadlineRefusal(), &record)
+          } else {
+            let name = record.capability ?? "?"
+            refuse(
+              Refusal(
+                status: 502, reason: "upstream", message: "the upstream of capability '\(name)' \(what)",
+                hint: "this is a failure between the host and the upstream, not a refusal; it may work if tried again", denied: false),
+              &record)
+          }
+        } else if fired {
+          // The answer had started, so it is cut mid-stream; the host still hears the deadline in the log.
+          record.reason = "deadline"
         } else {
           record.reason = "upstream: \(what)"
         }
@@ -326,12 +374,13 @@ final class EgressConnection {
     case 431: "Request Header Fields Too Large"
     case 502: "Bad Gateway"
     case 503: "Service Unavailable"
+    case 504: "Gateway Timeout"
     case 505: "HTTP Version Not Supported"
     default: "Error"
     }
   }
 
-  private func relay(_ record: inout Record) throws -> Bool {
+  private func relay(_ record: inout Record, upstream upstreamBox: Locked<UpstreamConnection?>) throws -> Bool {
     // 1. The head, strictly.
     guard let head = try source.readHead(limit: HTTPLimits.head, deadline: Deadline(ms: ms(options.headTimeout)), who: "guest") else {
       throw Refusal(
@@ -432,6 +481,8 @@ final class EgressConnection {
       }
     }
     guard let upstream else { throw lastError }
+    // From here the deadline watchdog can reach the upstream, so a stall after connect drops this connection.
+    upstreamBox.withLock { $0 = upstream }
     defer { upstream.cancel() }
     record.upstream = "\(upstream.address)"
 
