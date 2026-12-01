@@ -1262,9 +1262,9 @@ fn changes_json(entries: Vec<Entry>, limit: usize) -> Value {
         bytes += e.bytes;
         // One answer is one frame: stop collecting well under 1 MiB.
         if list.len() < limit && size < 900_000 {
-            let path = e.path.to_string_lossy().into_owned();
+            let (path, path_bytes) = crate::diff::path_repr(&e.path);
             size += path.len() + 48;
-            list.push(Change { path, kind: e.kind, bytes: e.bytes });
+            list.push(Change { path, kind: e.kind, bytes: e.bytes, path_bytes });
         }
     }
     let truncated = total as usize > list.len();

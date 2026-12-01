@@ -298,6 +298,13 @@ pub struct Change {
     pub kind: ChangeKind,
     /// Size of the new file; 0 for directories and deletions.
     pub bytes: u64,
+    /// Set only when `path` is not valid UTF-8: base64 (standard alphabet)
+    /// of the path's raw bytes, so the exact name can still be recovered
+    /// (`path` is then a lossy rendering, with U+FFFD for the bad bytes). A
+    /// consumer that only reads `path` is unaffected; one that needs the
+    /// exact bytes reads this. Absent for a UTF-8 path.
+    #[serde(rename = "pathBytes", default, skip_serializing_if = "Option::is_none")]
+    pub path_bytes: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -328,12 +335,30 @@ pub struct TxInfo {
     pub state: TxState,
 }
 
+/// A path carried losslessly beside a lossy string list: the entry's index
+/// in that list and base64 (standard alphabet) of its raw bytes. Present only
+/// for a path that is not valid UTF-8.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RawPath {
+    /// Index into the list this refers to (`Manifest::deleted`).
+    pub index: u64,
+    /// Base64 (standard alphabet) of the path's raw bytes.
+    pub path_bytes: String,
+}
+
 /// Head of a patch stream (`ws.export`, `ws.apply`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Manifest {
     pub base: String,
     pub deleted: Vec<String>,
+    /// For each `deleted` entry whose path is not valid UTF-8, its index and
+    /// the base64 of its raw bytes, so a deletion of a non-UTF-8 path still
+    /// round-trips through apply. Empty (and omitted from the JSON) when every
+    /// deleted path is UTF-8, so an older reader sees the unchanged list.
+    #[serde(rename = "deletedBytes", skip_serializing_if = "Vec::is_empty")]
+    pub deleted_bytes: Vec<RawPath>,
     /// Tar members that follow.
     pub entries: u64,
     /// Sum of the file sizes in the tar.
@@ -432,8 +457,13 @@ mod tests {
 
     #[test]
     fn ws_shapes() {
-        let c = Change { path: "src/a.ts".into(), kind: ChangeKind::Modified, bytes: 10 };
+        let c = Change { path: "src/a.ts".into(), kind: ChangeKind::Modified, bytes: 10, path_bytes: None };
+        // A UTF-8 path leaves pathBytes out entirely.
         assert_eq!(serde_json::to_string(&c).unwrap(), r#"{"path":"src/a.ts","kind":"modified","bytes":10}"#);
+        // A non-UTF-8 path keeps a lossy `path` and adds base64 `pathBytes`.
+        let c = Change { path: "a\u{fffd}b".into(), kind: ChangeKind::Added, bytes: 1, path_bytes: Some("Yf9i".into()) };
+        let j = serde_json::to_string(&c).unwrap();
+        assert_eq!(j, r#"{"path":"a�b","kind":"added","bytes":1,"pathBytes":"Yf9i"}"#);
         let t = TxInfo { id: 2, name: "try".into(), parent: Some(1), at: 5, changed: 3, kind: TxKind::Branch, state: TxState::RolledBack };
         let v = serde_json::to_value(&t).unwrap();
         assert_eq!(v["kind"], "branch");
@@ -443,5 +473,13 @@ mod tests {
         assert_eq!(p.count, Some(8));
         let m: Manifest = serde_json::from_str(r#"{"base":"git:abc","deleted":["x"],"entries":2,"bytes":9}"#).unwrap();
         assert_eq!(m.deleted, ["x"]);
+        // A manifest with no non-UTF-8 deletions omits deletedBytes.
+        assert!(!serde_json::to_string(&m).unwrap().contains("deletedBytes"));
+        // deletedBytes carries the raw bytes of a non-UTF-8 deletion, and round-trips.
+        let raw = r#"{"base":"none","deleted":["a�b"],"deletedBytes":[{"index":0,"pathBytes":"Yf9i"}],"entries":0,"bytes":0}"#;
+        let m2: Manifest = serde_json::from_str(raw).unwrap();
+        assert_eq!(m2.deleted_bytes, [RawPath { index: 0, path_bytes: "Yf9i".into() }]);
+        let back: Manifest = serde_json::from_slice(&serde_json::to_vec(&m2).unwrap()).unwrap();
+        assert_eq!(back, m2);
     }
 }
