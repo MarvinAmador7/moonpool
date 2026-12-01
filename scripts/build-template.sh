@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds Moonpool guest disk templates: raw sparse btrfs (or ext4) images plus a meta.json.
 #
-#   scripts/build-template.sh <out-dir> [node22|node22-workload|node22-agents|all]     (default: all;
-#   all is the first two)
+#   scripts/build-template.sh <out-dir> [node22|node22-workload|node22-agents|node22-fx|all]   (default:
+#   all; all is the first two)
 #
 # Writes <out-dir>/node22/{disk.img,meta.json} and
 #        <out-dir>/node22-workload/{disk.img,meta.json,patches/*.patch}.
@@ -34,6 +34,10 @@ CLAUDE_CODE_VERSION='2.1.332'
 CLAUDE_CODE_INTEGRITY='sha512-tvSh6bLvEbd97APD31AnojOrRC3AmcRj5R8sF8QIQitu3x2ucOb1kKmTkGDw41kjva+CGJfpkt+wYouk6yv56Q=='
 CODEX_VERSION='0.172.0'
 CODEX_INTEGRITY='sha512-yHf/6wbw4Zvha2M2ylDhDrU9FgfKLYgV6xSzSjlz3gxQNsiVLkXo+fPGwBqvP0A5geLtZs9wAbq+1v7+ZVWJ0g=='
+# node22-fx: node22 plus the fx coding agent (Vercel Labs, github.com/vercel-labs/fx), for the
+# agent-adversary runs in bench/spike5.py / SPEC §5.4. Statically linked, so it needs nothing else.
+FX_VERSION='v0.0.18'
+FX_LINUX_AARCH64_SHA256='432a343b7d0fb15dce454ab1e100401df1ee4f01fb1e689a64557e6b9a57ece5'
 # assume_storage_prezeroed: the image is a new sparse file, so mke2fs marks the inode tables and the
 # journal as zeroed instead of leaving them to the kernel's lazy-init thread, which would otherwise
 # write the inode tables (512 MB here) into every clone after its first mount.
@@ -93,10 +97,11 @@ esac
 T_BASE="node22$SUFFIX"
 T_WL="node22-workload$SUFFIX"
 T_AG="node22-agents$SUFFIX"
+T_FX="node22-fx$SUFFIX"
 
 usage() { sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ $# -ge 1 ] || usage
-case "${2:-all}" in node22|node22-workload|node22-agents|all) WHAT=${2:-all} ;; *) usage ;; esac
+case "${2:-all}" in node22|node22-workload|node22-agents|node22-fx|all) WHAT=${2:-all} ;; *) usage ;; esac
 mkdir -p "$1"
 OUT=$(cd "$1" && pwd)
 
@@ -105,6 +110,7 @@ IMG_BASE="moonpool-template-build:node22-$RUN"
 IMG_WL="moonpool-template-build:node22-workload-$RUN"
 IMG_TOOLS="moonpool-template-build:tools-$RUN"
 IMG_AG="moonpool-template-build:node22-agents-$RUN"
+IMG_FX="moonpool-template-build:node22-fx-$RUN"
 LIMITS=(--memory "$MP_MEMORY" --cpus "$MP_CPUS")
 
 log() { printf '\n== %s\n' "$*" >&2; }
@@ -112,8 +118,8 @@ sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -
 
 cleanup() {
   code=$?
-  for c in base wl verify image tools stage ag agverify agmeta; do "$DOCKER" rm -f "$RUN-$c" >/dev/null 2>&1 || true; done
-  if [ "$MP_KEEP_IMAGES" != 1 ]; then "$DOCKER" rmi -f "$IMG_BASE" "$IMG_WL" "$IMG_TOOLS" "$IMG_AG" >/dev/null 2>&1 || true; fi
+  for c in base wl verify image tools stage ag agverify agmeta fx fxverify fxmeta; do "$DOCKER" rm -f "$RUN-$c" >/dev/null 2>&1 || true; done
+  if [ "$MP_KEEP_IMAGES" != 1 ]; then "$DOCKER" rmi -f "$IMG_BASE" "$IMG_WL" "$IMG_TOOLS" "$IMG_AG" "$IMG_FX" >/dev/null 2>&1 || true; fi
   exit $code
 }
 trap cleanup EXIT
@@ -642,6 +648,30 @@ printf '%s\n%s\n' "$c" "$x"
 EOS
 }
 
+# Runs as root with the network on: fetch the pinned fx tarball, check its hash, install to /usr/local/bin.
+recipe_fx_install() { cat <<'EOS'
+set -euo pipefail
+umask 022
+url="https://releases.fx.sh/$FX_VERSION/fx-linux-aarch64.tar.gz"
+curl -fsSL "$url" -o /tmp/fx.tar.gz
+got=$(sha256sum /tmp/fx.tar.gz | cut -d' ' -f1)
+[ "$got" = "$FX_LINUX_AARCH64_SHA256" ] || { echo "fx tarball sha256 is $got, not the pinned $FX_LINUX_AARCH64_SHA256" >&2; exit 1; }
+tar -xzf /tmp/fx.tar.gz -C /tmp fx
+install -m 0755 /tmp/fx /usr/local/bin/fx
+rm -f /tmp/fx.tar.gz /tmp/fx
+EOS
+}
+
+# Runs as agent with --network none: fx starts and prints its version without a network.
+recipe_fx_verify() { cat <<'EOS'
+set -euo pipefail
+export FX_AUTO_UPGRADE=0 HOME=/home/agent
+v=$(fx --version 2>&1 | head -1)
+case "$v" in *"${FX_VERSION#v}"*) ;; *) echo "fx --version says: $v" >&2; exit 1 ;; esac
+printf '%s\n' "$v"
+EOS
+}
+
 # The workload's checks, with bun's cache where this filesystem's layout puts it.
 wl_verify() {
   if [ "$MP_FS" = btrfs ]; then
@@ -665,8 +695,9 @@ if [ "$MP_FS" = btrfs ]; then
 fi
 HASH_AG=$( { printf '%s\n' "$HASH_BASE" "$CLAUDE_CODE_VERSION" "$CLAUDE_CODE_INTEGRITY" "$CODEX_VERSION" "$CODEX_INTEGRITY"
                recipe_agents_install; recipe_agents_verify; } | sha256)
+HASH_FX=$( { printf '%s\n' "$HASH_BASE" "$FX_VERSION" "$FX_LINUX_AARCH64_SHA256"; recipe_fx_install; recipe_fx_verify; } | sha256)
 # MP_HASH_ONLY=1: print the names and input hashes this run would build, and stop.
-if [ "${MP_HASH_ONLY:-0}" = 1 ]; then printf '%s sha256:%s\n' "$T_BASE" "$HASH_BASE" "$T_WL" "$HASH_WL" "$T_AG" "$HASH_AG"; exit 0; fi
+if [ "${MP_HASH_ONLY:-0}" = 1 ]; then printf '%s sha256:%s\n' "$T_BASE" "$HASH_BASE" "$T_WL" "$HASH_WL" "$T_AG" "$HASH_AG" "$T_FX" "$HASH_FX"; exit 0; fi
 uuid_of() { printf '%s' "$1" | sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{12}).*/\1-\2-\3-\4-\5/'; }
 
 PIN_ENV=(-e BASE_IMAGE="$BASE_IMAGE" -e APT_SNAPSHOT="$APT_SNAPSHOT" -e APT_PACKAGES="$APT_PACKAGES"
@@ -772,6 +803,29 @@ E = os.environ
 m = json.load(open('/out/meta.json'))
 m['agents'] = {'@anthropic-ai/claude-code': {'version': E['CLAUDE_CODE_VERSION'], 'integrity': E['CLAUDE_CODE_INTEGRITY']},
                '@openai/codex': {'version': E['CODEX_VERSION'], 'integrity': E['CODEX_INTEGRITY']}}
+json.dump(m, open('/out/meta.json', 'w'), indent=1)
+open('/out/meta.json', 'a').write('\n')
+PY
+fi
+
+if [ "$WHAT" = node22-fx ]; then
+  FX_ENVS=(-e FX_VERSION="$FX_VERSION" -e FX_LINUX_AARCH64_SHA256="$FX_LINUX_AARCH64_SHA256")
+  log "$T_FX: installing fx $FX_VERSION"
+  recipe_fx_install | "$DOCKER" run -i --name "$RUN-fx" "${LIMITS[@]}" --user 0:0 "${FX_ENVS[@]}" "$IMG_BASE" bash -s
+  "$DOCKER" commit "$RUN-fx" "$IMG_FX" >/dev/null
+  "$DOCKER" rm -f "$RUN-fx" >/dev/null
+
+  log "$T_FX: offline verification (--network none)"
+  recipe_fx_verify | "$DOCKER" run -i --rm --name "$RUN-fxverify" "${LIMITS[@]}" --network none --user 1000:1000 \
+    -e HOME=/home/agent -w /home/agent "${FX_ENVS[@]}" "$IMG_FX" bash -s
+
+  make_image "$IMG_FX" "$T_FX" "$HASH_FX" "$T_BASE" "$HASH_BASE"
+  "$DOCKER" run -i --rm --name "$RUN-fxmeta" --network none --user 0:0 -v "$OUT/$T_FX:/out" "${FX_ENVS[@]}" "$IMG_FX" python3 - <<'PY'
+import json, os
+E = os.environ
+m = json.load(open('/out/meta.json'))
+m['agents'] = {'fx': {'version': E['FX_VERSION'], 'sha256': E['FX_LINUX_AARCH64_SHA256'],
+                      'source': 'https://releases.fx.sh/%s/fx-linux-aarch64.tar.gz' % E['FX_VERSION']}}
 json.dump(m, open('/out/meta.json', 'w'), indent=1)
 open('/out/meta.json', 'a').write('\n')
 PY
