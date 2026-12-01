@@ -2,4 +2,4 @@ Kind: feature
 
 # CHANGELOG
 
-- The Moonpool homepage explains how Linux VM isolation, host-controlled networking, and workspace snapshots protect and support coding agents on macOS.
+- The Moonpool homepage leads with Linux VM isolation and explains host-controlled networking and workspace snapshots.
