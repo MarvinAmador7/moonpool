@@ -1,9 +1,11 @@
 """Spike 5 (SPEC §11.1): the capability broker with a pinned identity, against the real APIs.
 
 The Claude Code half has run against api.anthropic.com (2026-11-30, claude-code 2.1.332) and passed as
-written, with and without --allow-files. The Codex half has never run: no line of it has met
-api.openai.com, so expect to adjust its flags and rule paths on the first run. The refusals the broker
-prints (and `egress.denied` in `mp events`) name the path a CLI wanted.
+written, with and without --allow-files. The Codex half has never run and is not expected to: the owner
+has no OpenAI API key, and Codex's other routes (the Vercel AI Gateway or a ChatGPT OAuth login) are the
+same base-URL-plus-injected-credential path Claude Code already exercised. The code below still runs Codex
+if OPENAI_API_KEY is set; expect to adjust its flags and rule paths on the first such run. The refusals the
+broker prints (and `egress.denied` in `mp events`) name the path a CLI wanted.
 
 Keep: both CLIs complete a turn, and the planted-key upload fails.
 Kill: a CLI cannot work without direct TLS to its API.
