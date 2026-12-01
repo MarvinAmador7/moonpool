@@ -11,7 +11,7 @@ public final class MoonpoolClient: @unchecked Sendable {
     /// The store. `nil` means `$MOONPOOL_HOME`, else `~/.moonpool`.
     public var home: URL?
     /// Reported to the helper in `hello`.
-    public var sdk = "moonpool-swift/0.1.0"
+    public var sdk = "moonpool-swift/\(MoonpoolVersion.current)"
     /// Ask for `vm.state` and `vm.lost` events on the control connection.
     public var events = false
     /// The helper to start when nothing answers on the socket. `nil` looks for `moonpoold` next to this

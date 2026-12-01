@@ -12,6 +12,7 @@ func fail(_ message: String, code: Int32 = 1) -> Never {
 let usage = """
   usage: moonpoold [--home DIR] [--idle-exit SECONDS | --no-idle-exit] [--reserve-mb N]
                    [--balloon-before-park] [--skip-entitlement-check]
+         moonpoold --version
 
     --home DIR             the store (default: $MOONPOOL_HOME, else ~/.moonpool); must be on APFS
     --idle-exit SECONDS    exit after this long with no VM running and no request (default 120)
@@ -44,6 +45,9 @@ while !arguments.isEmpty {
   case "--skip-entitlement-check": checkEntitlement = false
   case "--help", "-h":
     print(usage)
+    exit(0)
+  case "--version":
+    print("moonpoold \(Moonpool.version)")
     exit(0)
   default: fail("moonpoold: unknown argument \(argument)\n\(usage)", code: 2)
   }

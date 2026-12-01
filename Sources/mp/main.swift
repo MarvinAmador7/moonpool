@@ -7,6 +7,7 @@ import MoonpoolClient
 
 let usage = """
   usage: mp [--home DIR] [--no-start] <command>
+         mp --version
 
     hello                                   the helper's version, protocol and capabilities
     capacity | gc | events
@@ -119,7 +120,7 @@ setvbuf(stdout, nil, _IOLBF, 0)
 
 var words = Array(CommandLine.arguments.dropFirst())
 var options = MoonpoolClient.Options()
-options.sdk = "mp/0.1.0"
+options.sdk = "mp/\(MoonpoolVersion.current)"
 while let first = words.first, first.hasPrefix("--") {
   words.removeFirst()
   switch first {
@@ -129,6 +130,9 @@ while let first = words.first, first.hasPrefix("--") {
   case "--no-start": options.startHelper = false
   case "--help":
     print(usage)
+    exit(0)
+  case "--version":
+    print("mp \(MoonpoolVersion.current)")
     exit(0)
   default: fail("mp: unknown option \(first)\n\(usage)", code: 2)
   }

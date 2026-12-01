@@ -4,7 +4,7 @@ import MoonpoolWire
 
 public struct HelperConfig: Sendable {
   /// Reported in `hello`.
-  public var version = "0.1.0"
+  public var version = MoonpoolVersion.current
   /// Exit after this long with no VM running and no request in flight. `nil` never exits.
   public var idleExit: Duration? = .seconds(120)
   /// How often VMs past their `deleteAt` are swept (SPEC §6).

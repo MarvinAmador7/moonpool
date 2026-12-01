@@ -3,7 +3,9 @@ resolver = "2"
 members = ["proto", "agent"]
 
 [workspace.package]
-version = "0.1.0"
+# Moonpool's version, in lockstep with VERSION and MoonpoolVersion.current (scripts/release-notes.py --check):
+# it changes only in a release commit, with Cargo.lock.
+version = "0.0.0"
 edition = "2021"
 license = "Apache-2.0"
 
