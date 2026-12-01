@@ -5,15 +5,6 @@ export default function Home() {
   return (
     <main>
       <section className={styles.hero} aria-labelledby="title">
-        <div className={`${styles.heroTop} ${styles.wrap}`}>
-          <span className={`${styles.status} ${styles.label}`}>
-            Apple Silicon
-          </span>
-          <span className={`${styles.stack} ${styles.label}`}>
-            Swift host · Rust guest
-            <span className={styles.desktopStack}> · macOS only</span>
-          </span>
-        </div>
         <HeroScene intro={<HeroIntro />} features={<HeroFeatures />} />
       </section>
     </main>

@@ -15,28 +15,6 @@
   background: var(--night);
   color: #f1efe6;
 }
-.heroTop {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 68px;
-  white-space: nowrap;
-  border-bottom: 1px solid #ffffff21;
-  color: #b3b2bf;
-}
-.status {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-.status::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  background: #e6bf89;
-  border-radius: 50%;
-}
 .stage {
   position: relative;
   display: grid;
@@ -126,9 +104,6 @@
 .featureLabels dt {
   color: #f1efe6;
 }
-.desktopStack {
-  display: inline;
-}
 .featureIcon {
   display: block;
   width: 54px;
@@ -172,17 +147,6 @@
   }
 }
 @media (max-width: 730px) {
-  .heroTop {
-    min-height: 54px;
-  }
-  .heroTop .status,
-  .heroTop .stack {
-    font-size: 0.6875rem;
-    letter-spacing: 0.04em;
-  }
-  .heroTop .desktopStack {
-    display: none;
-  }
   .stage {
     display: block;
     min-height: 0;
