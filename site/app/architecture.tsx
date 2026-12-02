@@ -24,72 +24,70 @@ export function Architecture() {
   return (
     <section className={styles.section} aria-labelledby="architecture">
       <div className={styles.wrap}>
-        <div className={styles.overview}>
-          <header className={styles.header}>
-            <h2 id="architecture">
-              One path <span>out.</span>
-            </h2>
-            <p>
-              Each agent runs in a Linux VM on Apple’s Virtualization.framework.
-              Moonpool’s Rust guest agent and Swift host daemon communicate over
-              a virtual socket.
-            </p>
-          </header>
+        <header className={styles.header}>
+          <h2 id="architecture">
+            Keep API keys <span>outside the VM.</span>
+          </h2>
+          <p>
+            A guest has no network card. When the agent calls a model, the
+            request goes through a broker on the Mac. You choose which calls the
+            broker can forward.
+          </p>
+        </header>
 
-          <figure className={styles.diagram}>
-            <figcaption>A model API request</figcaption>
-            <ol className={styles.flow} aria-label="Request path">
-              <li>
-                <div className={styles.node}>
-                  <pre className={styles.glyph} aria-hidden="true">
-                    {guestGlyph}
-                  </pre>
-                  <div>
-                    <h3>Linux guest</h3>
-                    <p>
-                      The coding agent calls the loopback proxy at{" "}
-                      <code>127.0.0.1:3128</code>. The VM has no network card.
-                    </p>
-                  </div>
+        <figure className={styles.diagram}>
+          <figcaption>The path of a model request</figcaption>
+          <ol className={styles.flow} aria-label="Request path">
+            <li>
+              <div className={styles.node}>
+                <pre className={styles.glyph} aria-hidden="true">
+                  {guestGlyph}
+                </pre>
+                <div>
+                  <h3>Linux guest</h3>
+                  <p>
+                    The agent sends its request to the local proxy at{" "}
+                    <code>127.0.0.1:3128</code>.
+                  </p>
                 </div>
-                <span className={styles.hop}>virtio-vsock</span>
-              </li>
-              <li>
-                <div className={`${styles.node} ${styles.host}`}>
-                  <pre className={styles.glyph} aria-hidden="true">
-                    {brokerGlyph}
-                  </pre>
-                  <div>
-                    <h3>macOS host</h3>
-                    <p>
-                      <code>moonpoold</code> checks the destination, method, and
-                      path against the VM’s rules and adds the API key on the
-                      Mac.
-                    </p>
-                  </div>
+              </div>
+              <span className={styles.hop}>virtio-vsock</span>
+            </li>
+            <li>
+              <div className={`${styles.node} ${styles.host}`}>
+                <pre className={styles.glyph} aria-hidden="true">
+                  {brokerGlyph}
+                </pre>
+                <div>
+                  <h3>Mac · host broker</h3>
+                  <p>
+                    <code>moonpoold</code> checks the host, method, and path.
+                    For an allowed call, it attaches the host’s API key.
+                  </p>
                 </div>
-                <span className={styles.hop}>HTTPS</span>
-              </li>
-              <li>
-                <div className={styles.node}>
-                  <pre className={styles.glyph} aria-hidden="true">
-                    {apiGlyph}
-                  </pre>
-                  <div>
-                    <h3>Model API</h3>
-                    <p>
-                      The provider sees the identity tied to the host’s API key.
-                    </p>
-                  </div>
+              </div>
+              <span className={styles.hop}>HTTPS</span>
+            </li>
+            <li>
+              <div className={styles.node}>
+                <pre className={styles.glyph} aria-hidden="true">
+                  {apiGlyph}
+                </pre>
+                <div>
+                  <h3>Model API</h3>
+                  <p>
+                    The provider receives an authenticated request and sends its
+                    response back through the broker.
+                  </p>
                 </div>
-              </li>
-            </ol>
-            <p className={styles.note}>
-              Package registries can use an allowlisted <code>CONNECT</code>{" "}
-              tunnel with byte limits on the encrypted stream.
-            </p>
-          </figure>
-        </div>
+              </div>
+            </li>
+          </ol>
+          <p className={styles.note}>
+            For package installs, you can allow a <code>CONNECT</code> tunnel to
+            a registry and cap the bytes it transfers.
+          </p>
+        </figure>
 
         <div className={styles.benchmarks}>
           <h3>Measured on an M4 Pro Mac mini</h3>
