@@ -1,3 +1,4 @@
+import { Architecture } from "./architecture";
 import { HeroScene } from "./hero-scene";
 import styles from "./hero.module.css";
 
@@ -7,6 +8,7 @@ export default function Home() {
       <section className={styles.hero} aria-labelledby="title">
         <HeroScene intro={<HeroIntro />} features={<HeroFeatures />} />
       </section>
+      <Architecture />
     </main>
   );
 }

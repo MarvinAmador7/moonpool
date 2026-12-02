@@ -10,7 +10,6 @@
 .hero {
   position: relative;
   isolation: isolate;
-  --gutter: clamp(20px, 5.25vw, 96px);
   overflow: hidden;
   background: var(--night);
   color: #f1efe6;

@@ -1,5 +1,6 @@
 :root {
   color-scheme: dark;
+  --gutter: clamp(20px, 5.25vw, 96px);
   --night: #090a10;
   --sans: var(--font-geist-sans), system-ui, sans-serif;
   --mono: var(--font-geist-mono), ui-monospace, "SF Mono", Consolas, monospace;
