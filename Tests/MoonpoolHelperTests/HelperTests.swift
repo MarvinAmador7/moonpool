@@ -30,6 +30,11 @@ final class Fixture: Sendable {
   let server: HelperServer
 
   init(config: HelperConfig? = nil, options: MoonpoolOptions = .init()) async throws {
+    var options = options
+    // HelperTests exercises the socket protocol, not memory reclaim (that has its own suite, ReclaimTests).
+    // With reclaim on, every server boots a throwaway reclaim-probe VM whose events pollute this suite's
+    // event stream and whose teardown races the home's removal, so keep it off here.
+    options.reclaim.enabled = false
     sandbox = try await Sandbox(options: options)
     var config = config ?? HelperConfig()
     if config.idleExit == .seconds(120) { config.idleExit = nil }
@@ -66,6 +71,7 @@ final class Fixture: Sendable {
 @Suite struct HelperTests {
   @Test func `the socket is private and hello names the helper`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     var info = stat()
     #expect(stat(fixture.server.socketPath, &info) == 0 && info.st_mode & 0o777 == 0o600 && info.st_mode & S_IFMT == S_IFSOCK)
     #expect(stat(fixture.sandbox.home.appendingPathComponent("run").path, &info) == 0 && info.st_mode & 0o777 == 0o700)
@@ -80,6 +86,7 @@ final class Fixture: Sendable {
 
   @Test func `a live fork over the socket returns running children, each with its own id`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     let client = try await fixture.client()
     let id = try await fixture.bootedVM(client)
     try await blocking {
@@ -100,6 +107,7 @@ final class Fixture: Sendable {
 
   @Test func `a connection that does not start with a good hello is refused`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     let path = fixture.server.socketPath
     func exchange(_ message: WireMessage) async throws -> WireMessage {
       let channel = FrameChannel(fd: try UnixSocket.connect(path: path))
@@ -137,6 +145,7 @@ final class Fixture: Sendable {
 
   @Test func `create, boot, exec, park, wake and destroy, each with its durations`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     let client = try await fixture.client()
     try await blocking {
       #expect(try client.call("template.list")["templates"]?.arrayValue?.first?["name"]?.stringValue == "base")
@@ -183,6 +192,7 @@ final class Fixture: Sendable {
 
   @Test func `a park that falls back to disk says so over the socket`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     let client = try await fixture.client()
     let id = try await fixture.bootedVM(client)
     fixture.sandbox.hypervisor.behavior.withLock { $0.failSave = true }
@@ -196,6 +206,7 @@ final class Fixture: Sendable {
 
   @Test func `an exec streams both ways on its own connection`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     let client = try await fixture.client()
     let id = try await fixture.bootedVM(client)
     try await blocking {
@@ -225,6 +236,7 @@ final class Fixture: Sendable {
 
   @Test func `an exec can be signalled from its own connection or from the control connection`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     let client = try await fixture.client()
     let id = try await fixture.bootedVM(client)
     try await blocking {
@@ -249,6 +261,7 @@ final class Fixture: Sendable {
 
   @Test func `exec failures are errors with the spec's codes`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     let client = try await fixture.client()
     let id = try await fixture.bootedVM(client)
     await expectCode(.notFound) { _ = try client.run(vm: id, ExecRequest(argv: ["nope"])) }
@@ -264,6 +277,7 @@ final class Fixture: Sendable {
 
   @Test func `a client that goes away ends its exec, and the VM can park`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     let client = try await fixture.client()
     let id = try await fixture.bootedVM(client)
     try await blocking {
@@ -283,6 +297,7 @@ final class Fixture: Sendable {
 
   @Test func `copy in and out over the socket, into a file the client creates`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     let client = try await fixture.client()
     let id = try await fixture.bootedVM(client)
     let home = fixture.sandbox.home
@@ -328,6 +343,7 @@ final class Fixture: Sendable {
 
   @Test func `workspace calls reach the agent and come back apart from the helper's fields`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     let client = try await fixture.client()
     let id = try await fixture.bootedVM(client)
     try await blocking {
@@ -365,6 +381,7 @@ final class Fixture: Sendable {
 
   @Test func `verify.run gives a verdict over the socket, and vm.output pages what the checks printed`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     let client = try await fixture.client()
     let patch = fixture.sandbox.home.appendingPathComponent("attempt.mppatch")
     try FakeAgent.patch().write(to: patch)
@@ -409,6 +426,7 @@ final class Fixture: Sendable {
 
   @Test func `an exec that asks for it has its output kept under an outputRef`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     let client = try await fixture.client()
     let id = try await fixture.bootedVM(client)
     try await blocking {
@@ -435,6 +453,7 @@ final class Fixture: Sendable {
     var options = MoonpoolOptions()
     options.reserve = ByteCount(bytes: ProcessInfo.processInfo.physicalMemory - (1 << 30))
     let fixture = try await Fixture(options: options)
+    defer { await fixture.stop() }
     let client = try await fixture.client()
     let id = try await fixture.bootedVM(client)
     await expectCode(.notFound) { try client.call("vm.boot", ["vm": "vm-missing"]) }
@@ -471,6 +490,7 @@ final class Fixture: Sendable {
 
   @Test func `an idemKey replays a mutating call instead of repeating it`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     let client = try await fixture.client()
     let id = try await fixture.bootedVM(client)
     try await blocking {
@@ -493,6 +513,7 @@ final class Fixture: Sendable {
 
   @Test func `a control connection that asked for events sees state changes and lost VMs`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     let watcher = try await fixture.client(events: true)
     let client = try await fixture.client()
     let id = try await fixture.bootedVM(client)
@@ -519,6 +540,7 @@ final class Fixture: Sendable {
 
     // A second helper on the same home, after the first "died" with a VM running.
     let crashed = try await Fixture()
+    defer { await crashed.stop() }
     let first = try await crashed.client()
     let lostID = try await crashed.bootedVM(first)
     let pool = try Moonpool(home: crashed.sandbox.home, options: .init(), machineFactory: crashed.sandbox.hypervisor.factory, transport: nil)
@@ -546,6 +568,7 @@ final class Fixture: Sendable {
     var config = HelperConfig()
     config.idleExit = .milliseconds(300)
     let fixture = try await Fixture(config: config)
+    defer { await fixture.stop() }
     let client = try await fixture.client()
     let id = try await fixture.bootedVM(client)
     try await Task.sleep(for: .milliseconds(900))
@@ -560,6 +583,7 @@ final class Fixture: Sendable {
 
   @Test func `stopping the helper stops its VMs and leaves their disks`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     let client = try await fixture.client()
     let id = try await fixture.bootedVM(client)
     await fixture.stop()
@@ -570,6 +594,7 @@ final class Fixture: Sendable {
 
   @Test func `secrets and egress rules over the socket`() async throws {
     let fixture = try await Fixture()
+    defer { await fixture.stop() }
     let client = try await fixture.client()
     let watcher = try await fixture.client(events: true)
     let id = try await fixture.bootedVM(client)

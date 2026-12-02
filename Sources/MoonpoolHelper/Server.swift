@@ -83,7 +83,9 @@ public final class HelperServer: Sendable {
             guard let self else { return }
             let quiet = self.state.withLock { $0.active == 0 && $0.lastActivity.ms >= Double(idle / .milliseconds(1)) }
             if quiet && self.pool.runningCount == 0 {
-              await self.stop(reason: "idle")
+              // Run stop() on a fresh task so this idle task is not the one that stop() then awaits (which
+              // would deadlock, as the idle task is in `background`). This task returns right away.
+              Task { await self.stop(reason: "idle") }
               return
             }
           }
@@ -139,6 +141,10 @@ public final class HelperServer: Sendable {
     for exec in execs { exec.abort() }
     for connection in connections { connection.close() }
     await pool.haltAll(reason: "the helper is stopping (\(reason))")
+    // Wait for the background tasks (sweeper, idle timer) to finish, so none can touch the home after stop()
+    // returns — a test removes the home right after. The idle task triggers stop() on a fresh task and then
+    // returns, so awaiting it here does not deadlock.
+    for task in tasks { _ = await task.value }
     let waiters = state.withLock { state -> [CheckedContinuation<String, Never>] in
       state.stopReason = reason
       defer { state.stopWaiters = [] }
