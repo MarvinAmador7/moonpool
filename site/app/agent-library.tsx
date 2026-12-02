@@ -1,5 +1,42 @@
 import styles from "./agent-library.module.css";
 
+const steps = [
+  {
+    title: "Start with the repo",
+    description:
+      "Boot a template with the checkout and its tools already in place.",
+    swift: `let vm = try await pool.create(
+  .init(name: "test-fix",
+    source: .template("project"))
+)
+try await vm.boot()`,
+    cli: `mp vm create --template project \\
+  --name test-fix --boot`,
+  },
+  {
+    title: "Run the tests",
+    description:
+      "The runtime gets stdout, stderr, and an exit status to decide what to try next.",
+    swift: `let result = try await vm.run([
+  "make", "-C", "/work/repo",
+  "test"
+])`,
+    cli: `mp vm exec test-fix -- \\
+  make -C /work/repo test`,
+  },
+  {
+    title: "Park between turns",
+    description:
+      "Free the VM’s memory while the agent waits. Wake it when there’s more work.",
+    swift: `try await vm.park()
+// On the next turn
+try await vm.wake()`,
+    cli: `mp vm park test-fix
+# On the next turn
+mp vm wake test-fix`,
+  },
+];
+
 export function AgentLibrary() {
   return (
     <section className={styles.section} aria-labelledby="agent-library">
@@ -15,51 +52,37 @@ export function AgentLibrary() {
       </header>
       <figure className={styles.example}>
         <figcaption>
-          From the agent runtime <span>Swift on macOS</span>
+          From the agent runtime
+          <fieldset className={styles.switcher}>
+            <legend className={styles.visuallyHidden}>Example interface</legend>
+            {["Swift", "CLI"].map((mode) => (
+              <label key={mode}>
+                <input
+                  type="radio"
+                  name="agent-example"
+                  value={mode}
+                  defaultChecked={mode === "Swift"}
+                />
+                <span>{mode}</span>
+              </label>
+            ))}
+          </fieldset>
         </figcaption>
         <ol>
-          <li>
-            <h3>Start with the repo</h3>
-            <p>
-              Boot a template with the checkout and its tools already in place.
-            </p>
-            <pre>
-              <code>{`let vm = try await pool.create(
-  .init(name: "test-fix",
-    source: .template("project"))
-)
-try await vm.boot()`}</code>
-            </pre>
-          </li>
-          <li>
-            <h3>Run the tests</h3>
-            <p>
-              The runtime gets stdout, stderr, and an exit status to decide what
-              to try next.
-            </p>
-            <pre>
-              <code>{`let result = try await vm.run([
-  "make", "-C", "/work/repo",
-  "test"
-])`}</code>
-            </pre>
-          </li>
-          <li>
-            <h3>Park between turns</h3>
-            <p>
-              Free the VM’s memory while the agent waits. Wake it when there’s
-              more work.
-            </p>
-            <pre>
-              <code>
-                {`try await vm.park()
-`}
-                <span>{"// On the next turn"}</span>
-                {`
-try await vm.wake()`}
-              </code>
-            </pre>
-          </li>
+          {steps.map((step) => (
+            <li key={step.title}>
+              <h3>{step.title}</h3>
+              <p>{step.description}</p>
+              <div className={styles.snippets}>
+                <pre className={styles.swift}>
+                  <code>{step.swift}</code>
+                </pre>
+                <pre className={styles.cli}>
+                  <code>{step.cli}</code>
+                </pre>
+              </div>
+            </li>
+          ))}
         </ol>
       </figure>
     </section>
