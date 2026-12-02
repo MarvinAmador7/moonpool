@@ -1,7 +1,7 @@
+import { AgentLibrary } from "./agent-library";
 import { Architecture } from "./architecture";
 import { HeroScene } from "./hero-scene";
 import styles from "./hero.module.css";
-import { Walkthrough } from "./walkthrough";
 
 export default function Home() {
   return (
@@ -9,7 +9,7 @@ export default function Home() {
       <section className={styles.hero} aria-labelledby="title">
         <HeroScene intro={<HeroIntro />} features={<HeroFeatures />} />
       </section>
-      <Walkthrough />
+      <AgentLibrary />
       <Architecture />
     </main>
   );
