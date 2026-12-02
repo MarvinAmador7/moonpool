@@ -165,6 +165,8 @@ public struct MoonpoolOptions: Sendable {
   public var callTimeout: Duration = .seconds(30)
   /// Balloon down to the floor before saving (SPEC §4.2, step 2). Off until it is measured on this OS.
   public var balloonBeforePark = false
+  /// The memory reclaim / squeeze policy (SPEC §6): the periodic squeeze loop and the pressure handler.
+  public var reclaim = ReclaimOptions()
   /// The most a guest may write to its console log per boot; the rest is dropped.
   public var consoleLogCap: Int = 8 << 20
   /// The most `copyOut` accepts when the caller sets no limit.

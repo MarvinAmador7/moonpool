@@ -155,6 +155,9 @@ public struct VMStats: Codable, Sendable, Equatable {
   public var diskPrivateBytes: UInt64?
   /// Size of the saved machine state, while parked with memory.
   public var stateBytes: UInt64?
+  /// The memory balloon's current target, in bytes, while the VM runs: its `max` until the reclaim policy
+  /// squeezes it, then `max(floor, workingSet + headroom)` (SPEC §6). `nil` when the VM is not running.
+  public var balloonTargetBytes: UInt64?
   /// What the agent reported, as it sent it. Guest data: treat as untrusted.
   public var guest: JSONValue?
   /// The egress policy, the counters per capability and the budget's use.

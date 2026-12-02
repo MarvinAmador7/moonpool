@@ -103,6 +103,9 @@ public actor VM {
   private var state: VMState
   private let inflightCount = Locked(0)
   private var machineEpoch = 0
+  /// The balloon target the helper last set, while the VM runs: `max` right after a boot or wake, lower once
+  /// the squeeze loop has reclaimed memory (SPEC §6). `nil` when the VM is not running. Reported in `stats`.
+  private var balloonTarget: UInt64?
   /// Set when the guest stops while a lifecycle call is in progress; that call decides what it means.
   private var stoppedDuringTransition: String?
   private var destroyed = false
@@ -143,6 +146,7 @@ public actor VM {
       if let why = stoppedDuringTransition, machine != nil, state == .running || state == .paused {
         machine = nil
         agent = nil
+        balloonTarget = nil
         stoppedDuringTransition = nil
         store.release(id.rawValue)
         setState(.stopped, reason: why)
@@ -218,6 +222,7 @@ public actor VM {
     guard state == .running || state == .paused else { return }
     machine = nil
     agent = nil
+    balloonTarget = nil
     egress.closeConnections()
     store.release(id.rawValue)
     setState(.stopped, reason: why)
@@ -238,6 +243,7 @@ public actor VM {
     }
     machine = nil
     agent = nil
+    balloonTarget = nil
     // The guest's ends are gone with the machine; a restored guest opens new connections.
     egress.closeConnections()
     machineEpoch += 1
@@ -323,6 +329,10 @@ public actor VM {
 
   private var inflight: Int { inflightCount.withLock { $0 } }
 
+  /// Requests in flight right now, for the squeeze loop's idleness test (SPEC §6). Behind the same lock as
+  /// the in-flight count, so it never lies about an exec that is still open.
+  nonisolated var activeRequests: Int { inflightCount.withLock { $0 } }
+
   private func requireQuiet(_ what: String) throws {
     guard inflight == 0 else {
       throw MoonpoolError(
@@ -389,6 +399,7 @@ public actor VM {
       try await agent.handshake(handshake(record, generation: record.info.generation), timeoutMs: ms(options.handshakeTimeout))
       phases["handshake"] = watch.ms
       self.agent = agent
+      balloonTarget = record.info.memory.max.bytes
       setState(.running) { $0.info.lost = false }
       return Timing(guest: hello.bootMs, phases: phases)
     } catch {
@@ -556,6 +567,7 @@ public actor VM {
         try await machine.resume()
         // The saved state holds the balloon as the park left it; give the guest its memory back.
         if options.balloonBeforePark { await machine.setBalloonTarget(record.info.memory.max.bytes) }
+        balloonTarget = record.info.memory.max.bytes
         phases["resume"] = step.ms
         step = Stopwatch()
         let agent = makeAgent(record, kernel: kernel, machine: machine)
@@ -918,10 +930,52 @@ public actor VM {
       stats.hostFootprintBytes = HostProcess.physFootprint(pid: pid)
       stats.hostPid = pid
     }
+    stats.balloonTargetBytes = balloonTarget
     if state == .running, let agent {
       stats.guest = try? await agent.call("stats", [:], timeoutMs: 2000).result
     }
     return stats
+  }
+
+  // MARK: Memory reclaim (SPEC §6)
+
+  /// A snapshot for the squeeze loop: the VM's host footprint and the guest's working set (`MemTotal −
+  /// MemAvailable`), both in bytes. `nil` when the VM is not running or the guest stats call does not come
+  /// back in time, so the loop skips the VM this tick rather than acting on stale numbers.
+  ///
+  /// It does not take the in-flight token, so it never blocks a park; the guest's `stats` call is answered
+  /// even while the filesystem is frozen, and a machine that goes away mid-call just yields `nil`.
+  func memorySample() async -> (footprint: UInt64, used: UInt64)? {
+    guard state == .running, let machine, let agent else { return nil }
+    guard let pid = await machine.hostPid(), let footprint = HostProcess.physFootprint(pid: pid) else { return nil }
+    guard let reply = try? await agent.call("stats", [:], timeoutMs: 2000) else { return nil }
+    // The agent reports `{mem: {totalKb, availableKb}}` (SPEC §3.5); tolerate a flat shape too.
+    let mem = reply.result["mem"]
+    guard
+      let totalKb = mem?["totalKb"]?.intValue ?? reply.result["memTotalKb"]?.intValue,
+      let availableKb = mem?["availableKb"]?.intValue ?? reply.result["memAvailableKb"]?.intValue,
+      totalKb > 0, availableKb >= 0, totalKb >= availableKb
+    else { return nil }
+    let used = UInt64(totalKb - availableKb) &* 1024
+    return (footprint, used)
+  }
+
+  /// Sets the memory balloon's target, clamped to `[floor, max]` so a squeeze can never cross either bound
+  /// (SPEC §6). A no-op unless the VM is running. The same primitive the park path and a future live fork use.
+  func squeezeBalloon(to target: UInt64) async {
+    guard state == .running, let machine, let record = try? record() else { return }
+    let clamped = min(record.info.memory.max.bytes, Swift.max(record.info.memory.floor.bytes, target))
+    balloonTarget = clamped
+    await machine.setBalloonTarget(clamped)
+  }
+
+  /// The VM as a `SqueezeTarget` for the memory manager, or `nil` when it is not running. The snapshot is
+  /// taken on the actor; the effects call back in.
+  func squeezeTarget() -> VMSqueezeTarget? {
+    guard state == .running, machine != nil, let record = try? record() else { return nil }
+    return VMSqueezeTarget(
+      vm: self, id: id.rawValue, floor: record.info.memory.floor.bytes, max: record.info.memory.max.bytes,
+      currentTarget: balloonTarget ?? record.info.memory.max.bytes)
   }
 }
 

@@ -31,6 +31,8 @@ public final class HelperServer: Sendable {
     var stopWaiters: [CheckedContinuation<String, Never>] = []
     var stopReason: String?
     var background: [Task<Void, Never>] = []
+    /// The memory reclaim manager (SPEC §6), once its startup probe has resolved the policy.
+    var memory: MemoryManager?
   }
   private let state = Locked(State())
   let idem = IdemCache()
@@ -88,21 +90,47 @@ public final class HelperServer: Sendable {
         })
     }
     state.withLock { $0.background = tasks }
+
+    // The memory manager (SPEC §6): resolve the version-and-probe policy off the main path, then run the
+    // squeeze loop and the host memory-pressure handler. A probe that cannot boot a VM must never hold up
+    // serving, so this happens in a detached task and failure only logs.
+    if pool.options.reclaim.enabled {
+      Task { [weak self] in
+        guard let self else { return }
+        let log: @Sendable (String) -> Void = { Self.log($0) }
+        let policy = await ReclaimPolicy.resolve(pool: self.pool, log: log)
+        let manager = MemoryManager(pool: self.pool, options: self.pool.options.reclaim, reclaims: policy.reclaims, log: log)
+        let install = self.state.withLock { state -> Bool in
+          guard !state.stopped else { return false }
+          state.memory = manager
+          return true
+        }
+        if install {
+          await manager.start()
+        }
+      }
+    }
+  }
+
+  private static func log(_ message: String) {
+    FileHandle.standardError.write(Data("moonpoold: \(message)\n".utf8))
   }
 
   /// Stops serving: closes the socket and every connection, and stops every running VM. Disks stay.
   public func stop(reason: String) async {
-    let (listener, connections, execs, tasks, already) = state.withLock { state -> (Int32, [FrameChannel], [any ExecSession], [Task<Void, Never>], Bool) in
+    let (listener, connections, execs, tasks, memory, already) = state.withLock { state -> (Int32, [FrameChannel], [any ExecSession], [Task<Void, Never>], MemoryManager?, Bool) in
       let already = state.stopped
       state.stopped = true
       defer {
         state.listener = -1
         state.background = []
+        state.memory = nil
       }
-      return (state.listener, Array(state.connections.values), Array(state.execs.values), state.background, already)
+      return (state.listener, Array(state.connections.values), Array(state.execs.values), state.background, state.memory, already)
     }
     guard !already else { return }
     for task in tasks { task.cancel() }
+    if let memory { await memory.stop() }
     if listener >= 0 {
       shutdown(listener, SHUT_RDWR)
       close(listener)

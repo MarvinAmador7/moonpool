@@ -11,14 +11,18 @@ func fail(_ message: String, code: Int32 = 1) -> Never {
 
 let usage = """
   usage: moonpoold [--home DIR] [--idle-exit SECONDS | --no-idle-exit] [--reserve-mb N]
-                   [--balloon-before-park] [--skip-entitlement-check]
+                   [--balloon-before-park] [--no-reclaim] [--reclaim-margin-mb N]
+                   [--reclaim-headroom-mb N] [--skip-entitlement-check]
          moonpoold --version
 
-    --home DIR             the store (default: $MOONPOOL_HOME, else ~/.moonpool); must be on APFS
-    --idle-exit SECONDS    exit after this long with no VM running and no request (default 120)
-    --no-idle-exit         never exit when idle
-    --reserve-mb N         host memory kept out of the VM budget (default 4096)
-    --balloon-before-park  squeeze a VM to its floor before saving its state
+    --home DIR               the store (default: $MOONPOOL_HOME, else ~/.moonpool); must be on APFS
+    --idle-exit SECONDS      exit after this long with no VM running and no request (default 120)
+    --no-idle-exit           never exit when idle
+    --reserve-mb N           host memory kept out of the VM budget (default 4096)
+    --balloon-before-park    squeeze a VM to its floor before saving its state
+    --no-reclaim             do not squeeze idle VMs; hold each VM at its max until parked
+    --reclaim-margin-mb N    footprint over working set before an idle VM is squeezed (default 256)
+    --reclaim-headroom-mb N  slack left above the guest's working set when squeezing (default 128)
   """
 
 var home = ProcessInfo.processInfo.environment["MOONPOOL_HOME"].map { URL(fileURLWithPath: $0) }
@@ -42,6 +46,13 @@ while !arguments.isEmpty {
     guard let megabytes = UInt64(value()) else { fail("moonpoold: --reserve-mb needs a number", code: 2) }
     options.reserve = .mib(megabytes)
   case "--balloon-before-park": options.balloonBeforePark = true
+  case "--no-reclaim": options.reclaim.enabled = false
+  case "--reclaim-margin-mb":
+    guard let megabytes = UInt64(value()) else { fail("moonpoold: --reclaim-margin-mb needs a number", code: 2) }
+    options.reclaim.margin = .mib(megabytes)
+  case "--reclaim-headroom-mb":
+    guard let megabytes = UInt64(value()) else { fail("moonpoold: --reclaim-headroom-mb needs a number", code: 2) }
+    options.reclaim.headroom = .mib(megabytes)
   case "--skip-entitlement-check": checkEntitlement = false
   case "--help", "-h":
     print(usage)

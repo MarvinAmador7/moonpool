@@ -37,6 +37,8 @@ public actor Moonpool {
 
   public nonisolated var socketPath: String { context.store.socketPath }
   public nonisolated var lockPath: String { context.store.lockPath }
+  /// The options this pool was opened with.
+  public nonisolated var options: MoonpoolOptions { context.options }
 
   /// VMs that were running when the previous owner of this home died (`vm.lost`).
   public nonisolated var lostAtStart: [VMID] { context.store.lostAtStart.map { VMID($0) } }
@@ -198,6 +200,17 @@ public actor Moonpool {
 
   /// VMs that hold a machine right now.
   public nonisolated var runningCount: Int { context.store.capacity().running }
+
+  /// The running VMs the memory manager may squeeze (SPEC §6), each as a snapshot of its limits and current
+  /// balloon target. Stopped and parked VMs are left out.
+  func squeezeTargets() async -> [any SqueezeTarget] {
+    let vms = context.vms.withLock { Array($0.values) }
+    var targets: [any SqueezeTarget] = []
+    for vm in vms {
+      if let target = await vm.squeezeTarget() { targets.append(target) }
+    }
+    return targets
+  }
 
   /// Stops every running VM, for the owner's exit. Disks stay; nothing is saved.
   public func haltAll(reason: String) async {
