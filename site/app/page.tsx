@@ -19,7 +19,8 @@ function HeroIntro() {
         Secure, lightweight Linux VMs <span>for macOS agents.</span>
       </p>
       <p className={styles.lead}>
-        Park idle VMs to free memory. Control network access from macOS.
+        Moonpool isolates coding agents on your Mac. You set their network rules
+        and reclaim RAM by parking idle VMs.
       </p>
       <a
         className={`${styles.github} ${styles.label}`}
