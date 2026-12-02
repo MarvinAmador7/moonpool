@@ -51,6 +51,24 @@
   margin-top: 16px;
   color: #cbc9d2;
 }
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 20px;
+  margin-top: 26px;
+}
+.examplesLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 46px;
+  color: #d2c4f9;
+  font-size: 0.9375rem;
+  text-underline-offset: 4px;
+}
+.examplesLink:hover {
+  color: #f1efe6;
+}
 .github {
   display: inline-flex;
   justify-content: space-between;
@@ -58,7 +76,6 @@
   gap: 24px;
   min-height: 46px;
   padding-inline: 15px;
-  margin-top: 26px;
   background: #ece9de;
   color: #14121c;
   text-decoration: none;
@@ -160,7 +177,7 @@
   .lead {
     margin-top: 12px;
   }
-  .github {
+  .actions {
     margin-top: 16px;
   }
   .art {

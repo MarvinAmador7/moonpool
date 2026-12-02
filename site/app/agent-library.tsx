@@ -16,7 +16,7 @@ try await vm.boot()`,
   {
     title: "Run the tests",
     description:
-      "The runtime gets stdout, stderr, and an exit status to decide what to try next.",
+      "The test command runs inside Linux. The runtime gets stdout, stderr, and the exit status back on the Mac.",
     swift: `let result = try await vm.run([
   "make", "-C", "/work/repo",
   "test"
@@ -50,9 +50,9 @@ export function AgentLibrary() {
           Swift library or run <code>mp</code> commands from a shell.
         </p>
       </header>
-      <figure className={styles.example}>
+      <figure id="agent-examples" className={styles.example}>
         <figcaption>
-          From the agent runtime
+          Run on your Mac
           <fieldset className={styles.switcher}>
             <legend className={styles.visuallyHidden}>Example interface</legend>
             {["Swift", "CLI"].map((mode) => (

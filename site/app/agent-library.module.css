@@ -28,6 +28,7 @@
   font-size: clamp(1rem, 1.4vw, 1.2rem);
 }
 .example {
+  scroll-margin-top: 20px;
   margin: clamp(32px, 4.5vw, 64px) 0 0;
   background: #16151f;
   padding: clamp(18px, 2.4vw, 38px);

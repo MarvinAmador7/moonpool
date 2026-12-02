@@ -20,18 +20,24 @@ function HeroIntro() {
     <div className={styles.intro}>
       <h1 id="title">Moonpool</h1>
       <p className={styles.tagline}>
-        Secure, lightweight Linux VMs <span>for macOS agents.</span>
+        Linux VMs your coding agent <span>can control.</span>
       </p>
       <p className={styles.lead}>
-        Moonpool isolates coding agents on your Mac. You set their network rules
-        and reclaim RAM by parking idle VMs.
+        Moonpool gives your agent a Linux workspace on your Mac. Its runtime can
+        boot the VM, run commands, and roll back edits through Swift or the{" "}
+        <code>mp</code> CLI.
       </p>
-      <a
-        className={`${styles.github} ${styles.label}`}
-        href="https://github.com/MarvinAmador7/moonpool"
-      >
-        View on GitHub <span aria-hidden="true">↗</span>
-      </a>
+      <div className={styles.actions}>
+        <a
+          className={`${styles.github} ${styles.label}`}
+          href="https://github.com/MarvinAmador7/moonpool"
+        >
+          View on GitHub <span aria-hidden="true">↗</span>
+        </a>
+        <a className={styles.examplesLink} href="#agent-examples">
+          See Swift / CLI examples
+        </a>
+      </div>
     </div>
   );
 }
