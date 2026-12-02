@@ -39,12 +39,19 @@ final class FakeSqueezeTarget: SqueezeTarget, @unchecked Sendable {
   private var _lastTarget: UInt64?
   var parked: Bool { lock.withLock { _parked } }
   private var _parked = false
+  /// How many times `compact()` was called, so a test can assert it ran (or did not).
+  var compacts: Int { lock.withLock { _compacts } }
+  private var _compacts = 0
 
   func setUsed(_ value: UInt64) { lock.withLock { _used = value } }
   func setActive(_ value: Int) { lock.withLock { _active = value } }
 
   func sample() async -> (footprint: UInt64, used: UInt64)? {
     lock.withLock { _sampleReturnsNil ? nil : (_footprint, _used) }
+  }
+  func compact() async {
+    lock.withLock { _compacts += 1 }
+    events.withLock { $0.append("\(id):compact") }
   }
   func setBalloonTarget(_ bytes: UInt64) async {
     lock.withLock { _currentTarget = bytes; _lastTarget = bytes }
@@ -189,6 +196,62 @@ final class FakeSqueezeTarget: SqueezeTarget, @unchecked Sendable {
     }
     // The least-recently-used VM ("old") is the one parked.
     #expect(old.parked && !new.parked)
+    // Both VMs squeeze down under pressure, so both compact first — each before its own balloon set.
+    #expect(old.compacts == 1 && new.compacts == 1)
+    for vm in ["old", "new"] {
+      let compactIdx = log.firstIndex(of: "\(vm):compact")
+      let balloonIdx = log.firstIndex(where: { $0.hasPrefix("\(vm):balloon") })
+      #expect(compactIdx != nil && balloonIdx != nil)
+      if let compactIdx, let balloonIdx { #expect(compactIdx < balloonIdx) }
+    }
+  }
+
+  @Test func `a squeeze down compacts before it sets the balloon`() async {
+    let start = Date(timeIntervalSince1970: 5_000_000)
+    let clock = Locked(start)
+    let events = Locked<[String]>([])
+    let target = FakeSqueezeTarget(
+      id: "vm", floor: mib(128), max: mib(2048), currentTarget: mib(2048), footprint: mib(1500),
+      used: mib(400), events: events)
+    let mgr = manager(reclaims: true, clock: clock, targets: { [target] })
+    await mgr.tick(now: start)  // first sight starts the idle clock
+    clock.withLock { $0 = start.addingTimeInterval(15) }
+    await mgr.tick(now: clock.withLock { $0 })  // past the grace: squeeze down
+    #expect(target.lastTarget == mib(528))
+    #expect(target.compacts == 1)
+    // The compaction must come before the balloon target is set (SPEC §6: compact, then balloon).
+    let log = events.withLock { $0 }
+    let compactIdx = log.firstIndex(of: "vm:compact")
+    let balloonIdx = log.firstIndex(where: { $0.hasPrefix("vm:balloon") })
+    #expect(compactIdx != nil && balloonIdx != nil)
+    if let compactIdx, let balloonIdx { #expect(compactIdx < balloonIdx) }
+  }
+
+  @Test func `raising the target gives memory back without compacting`() async {
+    // Already squeezed to 528 MiB; the guest now needs 900, so the target rises to 1028 — no compaction.
+    let clock = Locked(Date(timeIntervalSince1970: 6_000_000))
+    let target = FakeSqueezeTarget(
+      id: "vm", floor: mib(128), max: mib(2048), currentTarget: mib(528), footprint: mib(950),
+      used: mib(900), active: 1)
+    let mgr = manager(reclaims: true, clock: clock, targets: { [target] })
+    await mgr.tick(now: clock.withLock { $0 })
+    #expect(target.lastTarget == mib(1028))  // raised
+    #expect(target.compacts == 0)            // but never compacted
+  }
+
+  @Test func `no decision means no compact and no balloon`() async {
+    // Overshoot within the margin, so nothing is squeezed and nothing is compacted.
+    let start = Date(timeIntervalSince1970: 7_000_000)
+    let clock = Locked(start)
+    let target = FakeSqueezeTarget(
+      id: "vm", floor: mib(128), max: mib(2048), currentTarget: mib(2048), footprint: mib(500),
+      used: mib(400))
+    let mgr = manager(reclaims: true, clock: clock, targets: { [target] })
+    await mgr.tick(now: start)
+    clock.withLock { $0 = start.addingTimeInterval(15) }
+    await mgr.tick(now: clock.withLock { $0 })
+    #expect(target.lastTarget == nil)
+    #expect(target.compacts == 0)
   }
 
   @Test func `pressure on a 26x policy parks without squeezing`() async {

@@ -49,6 +49,9 @@ protocol GuestAgent: Sendable {
   /// Sync and freeze the filesystems, before a pause.
   func freeze(timeoutMs: Int) async throws
   func thaw(timeoutMs: Int) async throws
+  /// Advisory, best-effort guest memory compaction before a squeeze (SPEC §6). Never throws; a guest
+  /// that does not support it is a no-op, so the caller can always issue it.
+  func compact(timeoutMs: Int) async
   /// Ask the guest to sync and power off.
   func shutdown(timeoutMs: Int) async throws
   func handshake(_ handshake: GuestWire.Handshake, timeoutMs: Int) async throws
@@ -62,6 +65,11 @@ protocol GuestAgent: Sendable {
   /// A call that is followed by data frames, an empty one last, and answered after them (`ws.apply`).
   /// `timeoutMs` covers the whole exchange.
   func upload(_ method: String, _ params: JSONValue, source: @Sendable () async throws -> Data?, timeoutMs: Int) async throws -> (reply: GuestReply, bytes: UInt64)
+}
+
+extension GuestAgent {
+  /// Default: a no-op. An agent whose guest answers `mem.compact` overrides this; a stand-in need not.
+  func compact(timeoutMs: Int) async {}
 }
 
 /// The agent of SPEC §3.5: framed JSON and byte streams, one connection per request.
@@ -129,6 +137,10 @@ struct FramedGuestAgent: GuestAgent {
 
   func freeze(timeoutMs: Int) async throws { _ = try await call("fs.freeze", [:], timeoutMs: timeoutMs) }
   func thaw(timeoutMs: Int) async throws { _ = try await call("fs.thaw", [:], timeoutMs: timeoutMs) }
+
+  /// Issues `mem.compact` and swallows any failure: compaction is advisory (SPEC §6), so a guest that
+  /// does not support it, or a VM that went away mid-call, must never surface as an error here.
+  func compact(timeoutMs: Int) async { _ = try? await call("mem.compact", [:], timeoutMs: timeoutMs) }
 
   func shutdown(timeoutMs: Int) async throws {
     // The agent may power off before its reply leaves the guest. A lost connection is success here.

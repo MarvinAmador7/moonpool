@@ -507,6 +507,21 @@ mod agent {
                 v["ms"] = json!(ms());
                 v
             }
+            "mem.compact" => {
+                // Advisory, best-effort kernel memory compaction (SPEC §6): the helper
+                // issues this before squeezing an idle VM down, so freed pages coalesce
+                // and the balloon can hand more back. We write our own /proc, not the
+                // rootfs, and take no lock: the write can block until compaction finishes,
+                // and must never wedge a concurrent freeze, park, stop or handshake (those
+                // take LIFECYCLE; this does not). A failure (not supported, denied, absent)
+                // is reported but is never an error that disrupts anything. We do not drop
+                // caches: that would evict the warm page cache and slow the next command.
+                const COMPACT_MEMORY: &str = "/proc/sys/vm/compact_memory";
+                match fs::write(COMPACT_MEMORY, "1") {
+                    Ok(()) => json!({ "compacted": true, "ms": ms() }),
+                    Err(e) => json!({ "compacted": false, "error": e.to_string(), "ms": ms() }),
+                }
+            }
             "shutdown" => {
                 let _g = LIFECYCLE.lock();
                 conn.ok(&req.id, json!({ "ms": ms() }))?;
@@ -586,7 +601,7 @@ mod agent {
             other => {
                 return Err(Fail::new(
                     "unknown_method",
-                    format!("'{other}' is not a method of this agent. Methods: hello, ping, stats, shutdown, fs.freeze, fs.thaw, handshake, exec.start, copy.in, copy.out, ws.open, ws.begin, ws.commit, ws.rollback, ws.diff, ws.log, ws.changedSince, ws.branch, ws.export, ws.apply"),
+                    format!("'{other}' is not a method of this agent. Methods: hello, ping, stats, mem.compact, shutdown, fs.freeze, fs.thaw, handshake, exec.start, copy.in, copy.out, ws.open, ws.begin, ws.commit, ws.rollback, ws.diff, ws.log, ws.changedSince, ws.branch, ws.export, ws.apply"),
                 ))
             }
         };

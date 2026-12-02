@@ -39,6 +39,7 @@ Requests are `{id, method, params}`; answers are `{id, result}` or `{id, error: 
 |---|---|
 | `hello {protocol: {min, max}}` | `{agent, protocol, generation, bootMs, frozen, rootfs}` |
 | `ping`, `stats` | `stats`: `{mem: {totalKb, availableKb}, load, disk: {totalBytes, freeBytes, availBytes, inodesFree}, execs, ...}`. `inodesFree` is `null` on btrfs, which has no fixed inode count |
+| `mem.compact` | `{compacted}` (and `error` when it could not): advisory, best-effort kernel memory compaction (writes `"1"` to `/proc/sys/vm/compact_memory`), issued by the helper before squeezing an idle VM down (SPEC §6). Takes no lock and never drops caches; a failure is reported, not an error |
 | `fs.freeze`, `fs.thaw` | Freeze stops every exec (cgroup freezer), syncs and freezes the rootfs. Until `fs.thaw` or `handshake`, everything but `hello`, `ping`, `stats`, `handshake`, `fs.thaw` and `shutdown` fails with `unavailable` |
 | `handshake {generation, fork, entropy, wallClock, identity: {hostname, machineId}}` | Reseeds the kernel generator (`RNDADDENTROPY`, `RNDRESEEDCRNG`), sets the clock, thaws, sets hostname, `/etc/machine-id` and a new `boot_id`. `entropy` is base64; `wallClock` is milliseconds since the epoch |
 | `shutdown` | Answers, kills every exec, syncs, freezes the rootfs (which leaves the image clean) and powers off |

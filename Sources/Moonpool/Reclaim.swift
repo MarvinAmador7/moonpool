@@ -89,6 +89,9 @@ protocol SqueezeTarget: Sendable {
   /// The VM's host footprint and guest working set, or `nil` when the guest stats call timed out or the VM
   /// is no longer running: the loop skips it this tick.
   func sample() async -> (footprint: UInt64, used: UInt64)?
+  /// Advisory, best-effort guest memory compaction, issued only right before a squeeze *down* so freed
+  /// pages coalesce and the balloon can hand more back (SPEC §6). Never fails.
+  func compact() async
   func setBalloonTarget(_ bytes: UInt64) async
   func park() async
 }
@@ -176,6 +179,10 @@ public actor MemoryManager {
         footprint: sample.footprint, currentTarget: target.currentTarget,
         margin: options.margin.bytes, headroom: options.headroom.bytes
       ) {
+        // SPEC §6 order on a squeeze down: compact, then balloon, then hold. Compacting first lets freed
+        // pages coalesce so the balloon reclaims more. We do not compact when raising the target (giving
+        // memory back): there is nothing to reclaim and it would be wasted work on a guest that needs RAM.
+        if newTarget < target.currentTarget { await target.compact() }
         await target.setBalloonTarget(newTarget)
       }
     }
@@ -192,6 +199,8 @@ public actor MemoryManager {
         guard let sample = await target.sample() else { continue }
         let desired = ReclaimLogic.desiredTarget(
           used: sample.used, floor: target.floor, max: target.max, headroom: options.headroom.bytes)
+        // Compact before squeezing down (SPEC §6 order), not when the target would only rise.
+        if desired < target.currentTarget { await target.compact() }
         await target.setBalloonTarget(desired)
       }
     }
@@ -213,6 +222,7 @@ struct VMSqueezeTarget: SqueezeTarget {
 
   var activeRequests: Int { vm.activeRequests }
   func sample() async -> (footprint: UInt64, used: UInt64)? { await vm.memorySample() }
+  func compact() async { await vm.compact() }
   func setBalloonTarget(_ bytes: UInt64) async { await vm.squeezeBalloon(to: bytes) }
   func park() async { _ = try? await vm.park() }
 }

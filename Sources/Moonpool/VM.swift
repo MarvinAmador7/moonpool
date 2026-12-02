@@ -969,6 +969,17 @@ public actor VM {
     await machine.setBalloonTarget(clamped)
   }
 
+  /// Issues an advisory, best-effort guest memory compaction (SPEC §6) so freed pages coalesce before a
+  /// squeeze and the balloon can hand more back. A no-op unless the VM is running.
+  ///
+  /// Like `memorySample()`, it does not take the in-flight token, so it never blocks a park, and the guest
+  /// answers it without a lock on its side. Any failure (an unsupported guest, a VM that went away) is
+  /// swallowed: compaction only advises, and the squeeze proceeds whether or not it did anything.
+  func compact() async {
+    guard state == .running, let agent else { return }
+    await agent.compact(timeoutMs: 2000)
+  }
+
   /// The VM as a `SqueezeTarget` for the memory manager, or `nil` when it is not running. The snapshot is
   /// taken on the actor; the effects call back in.
   func squeezeTarget() -> VMSqueezeTarget? {
