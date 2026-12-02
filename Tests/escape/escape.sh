@@ -600,7 +600,7 @@ fi
 echo "== out of scope in this build (SPEC §5.4 escape list)"
 SKIP "case 3: hostile git bundle" "git bundle import is not built (no bundle.in/out)"
 SKIP "case 4: hostile OCI layer" "OCI template import is not built"
-SKIP "case 11: post-fork randomness/clock (live fork)" "live fork is built but its VM path is not yet exercised on a VM (SPEC §4.3 [I]); disk-fork identity is checked by Tests/e2e/smoke.sh"
+SKIP "case 11: post-fork randomness/clock (live fork)" "live fork's VM path (reseed, machine-id and carried processes across children) is exercised by Tests/e2e/restore.sh (SPEC §4.3 [T]); disk-fork identity is checked by Tests/e2e/smoke.sh"
 
 ################################################################################
 echo "== teardown"

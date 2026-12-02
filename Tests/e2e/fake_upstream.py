@@ -14,13 +14,28 @@ arrived. The tests read that log to see what the broker really sent.
   GET  /v1/echo-header   the request's x-api-key, in a response header
   GET  /v1/redirect      307 to https://evil.example/steal
   GET  /v1/big?n=BYTES   BYTES bytes
+  GET  /v1/reflect-header?enc=base64|hex|percent   the request's x-api-key, encoded, in a response header
+  GET  /v1/reflect-body?enc=base64|hex|percent     the request's x-api-key, encoded, in the response body
+  GET  /v1/reflect-gzip  the request's x-api-key in a gzip-compressed body
+  GET  /v1/reflect-deflate  the request's x-api-key in a deflate-compressed body
+  GET  /v1/slow?delay=SECONDS   sleeps SECONDS (default 130) before answering, to trip the request deadline
 """
-import argparse, hashlib, json, ssl, sys, threading, time
+import argparse, base64, gzip, hashlib, json, ssl, sys, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 LOCK = threading.Lock()
 LOG = None
+
+
+def encode_secret(value, how):
+    """The whole value, aligned, in one of the encodings an echo could hide in (SPEC §5.1 'As built')."""
+    raw = value.encode()
+    if how == "hex":
+        return raw.hex()
+    if how == "percent":
+        return "".join("%%%02X" % b for b in raw)
+    return base64.b64encode(raw).decode()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -118,6 +133,25 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if url.path == "/v1/reflect-header":
+            how = parse_qs(url.query).get("enc", ["base64"])[0]
+            return self.reply(200, {}, [("X-Reflected", encode_secret(self.headers.get("x-api-key", "none"), how))])
+        if url.path == "/v1/reflect-body":
+            how = parse_qs(url.query).get("enc", ["base64"])[0]
+            return self.reply(200, {"echo": encode_secret(self.headers.get("x-api-key", "none"), how)})
+        if url.path in ("/v1/reflect-gzip", "/v1/reflect-deflate"):
+            secret = self.headers.get("x-api-key", "none").encode()
+            blob, coding = (gzip.compress(secret), "gzip") if url.path.endswith("gzip") else (zlib.compress(secret), "deflate")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Encoding", coding)
+            self.send_header("Content-Length", str(len(blob)))
+            self.end_headers()
+            self.wfile.write(blob)
+            return
+        if url.path == "/v1/slow":
+            time.sleep(float(parse_qs(url.query).get("delay", ["130"])[0]))
+            return self.reply(200, {"slept": True})
         if url.path == "/v1/big":
             n = int(parse_qs(url.query).get("n", ["1048576"])[0])
             self.send_response(200)
