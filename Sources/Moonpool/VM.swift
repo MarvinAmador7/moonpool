@@ -598,9 +598,9 @@ public actor VM {
     }
   }
 
-  private func handshake(_ record: VMRecord, generation: UInt64) -> GuestWire.Handshake {
+  private func handshake(_ record: VMRecord, generation: UInt64, fork: Bool = false) -> GuestWire.Handshake {
     GuestWire.Handshake(
-      generation: generation, fork: false, entropy: Self.entropy(), wallClock: (Date().timeIntervalSince1970 * 1000).rounded(),
+      generation: generation, fork: fork, entropy: Self.entropy(), wallClock: (Date().timeIntervalSince1970 * 1000).rounded(),
       identity: .init(hostname: record.info.name, machineId: record.guestMachineId))
   }
 
@@ -987,6 +987,207 @@ public actor VM {
     return VMSqueezeTarget(
       vm: self, id: id.rawValue, floor: record.info.memory.floor.bytes, max: record.info.memory.max.bytes,
       currentTarget: balloonTarget ?? record.info.memory.max.bytes)
+  }
+
+  // MARK: Live fork (SPEC §4.3)
+
+  /// Forks this running VM into `count` live clones that carry its **running processes**, not just its disk
+  /// (experimental, behind the helper's `fork` capability). The disk-only fork (`Moonpool.fork(…, live:
+  /// false)`) is the default; this is the live variant.
+  ///
+  /// The six steps of SPEC §4.3: the agent freezes the workload and the filesystem; inside one pause the
+  /// helper saves the machine state `S`, fsyncs it and `clonefile`s the disk once per child; the parent
+  /// resumes and re-handshakes with `fork: true` (it is itself a clone of the saved state, so it must be
+  /// reseeded); each child is a new VM with the parent's machine identifier, CPU and memory and its own disk
+  /// clone, restored from `S`, resumed and handshaken with `fork: true`; each child's balloon is squeezed to
+  /// hold its working set; and `S` is deleted once every child has restored or failed.
+  ///
+  /// Admission: every child needs the parent's configured RAM resident at restore time (SPEC §4.3), so a
+  /// fork of `count` children is refused with `no_capacity` unless they all fit — checked before the parent
+  /// is touched. A child that fails to restore is cleaned up (its disk clone and reservation released) and
+  /// the others still succeed; a save that fails leaves the parent running and reserves nothing. The parent
+  /// is never left frozen and no reservation leaks on any error path.
+  ///
+  /// - Important: the handshake(`fork: true`) reseeds the kernel's randomness and the restore hooks restart
+  ///   workload processes, but Moonpool **cannot** fix userspace generators with their own buffers (OpenSSL,
+  ///   Node's `randomUUID` cache, V8 `Math.random`, `ThreadRng`, Python `random`), nor duplicated in-memory
+  ///   TLS sessions and tokens (SPEC §4.4). The caller must fork at a **quiescent point** — for an agent,
+  ///   between turns, with no workload process holding live secret or random state.
+  public func liveFork(count: Int) async throws -> [VM] {
+    guard (1...16).contains(count) else { throw MoonpoolError(.invalid, "count must be between 1 and 16, got \(count)") }
+    return try await exclusive {
+      let record = try record()
+      guard state == .running, let machine, let agent else {
+        _ = try requireRunning()
+        throw MoonpoolError(.internal, "unreachable")
+      }
+      // Open vsock connections do not survive the save and restore (SPEC §4.1), and a fork must happen at a
+      // quiescent point (SPEC §4.4): no exec or copy may be in flight.
+      try requireQuiet("live fork")
+      let kernel = try store.kernel(record.info.kernel)
+      let parent = record.info
+      let newGeneration = parent.generation + 1
+      // Captured before the pause and kept across any parent recovery: children restore with the identifier
+      // the state was saved under (SPEC §4.1).
+      let identifier = machine.machineIdentifier
+      let callMs = ms(options.callTimeout)
+
+      // 0. Admit every child before the parent is touched. All or nothing (SPEC §4.3).
+      let childIds = try store.reserveForkChildren(count: count, memory: parent.memory, cpus: parent.cpus)
+      func releaseReservations() { for id in childIds { store.release(id) } }
+
+      // 1. Freeze the workload and the filesystem (reusing the park/disk-fork guest-freeze path). From here
+      //    only guest PID 1 runs, so the saved state and every disk clone are consistent.
+      do {
+        try await agent.freeze(timeoutMs: callMs)
+      } catch {
+        releaseReservations()
+        throw error  // the parent was never paused; it is still running and unfrozen enough to thaw itself
+      }
+
+      // 2. Pause, save S, fsync, and clone the disk once per child — all inside one pause, so each clone is
+      //    paired with S (SPEC §4.1, §4.3 step 2).
+      do {
+        try await machine.pause()
+      } catch {
+        try? await agent.thaw(timeoutMs: callMs)
+        releaseReservations()
+        throw error
+      }
+
+      let stateFile = store.forkStateFile(id.rawValue)
+      try? FileManager.default.removeItem(at: stateFile)
+      var childRecords: [VMRecord] = []
+      do {
+        try await machine.saveState(to: stateFile)
+        chmod(stateFile.path, 0o600)
+        Self.fsyncFile(stateFile)
+        let disk = store.disk(id.rawValue)
+        for childId in childIds {
+          var labels = parent.labels
+          labels["moonpool.forkOf"] = parent.id
+          labels["moonpool.fork"] = "live"
+          let name = String("\(parent.name)-f\(childRecords.count)".suffix(63))
+          childRecords.append(
+            try store.createForkChild(
+              id: childId, name: name, cloneOf: disk, parent: parent, generation: newGeneration, labels: labels, kernel: kernel))
+        }
+      } catch {
+        // SPEC §4.5: the save (or a clone) failed. Bring the parent back healthy, drop any partial child and
+        // the state file, release every reservation, and report the fork as failed.
+        for child in childRecords { try? store.remove(child.info.id) }
+        try? FileManager.default.removeItem(at: stateFile)
+        try? await machine.resume()
+        try? await agent.thaw(timeoutMs: callMs)
+        releaseReservations()
+        throw error
+      }
+
+      // 3. Parent: resume and re-handshake with `fork: true`. It is a clone of the saved state too, so the
+      //    handshake reseeds its randomness and runs its restore hooks (SPEC §4.3 step 3, §4.4).
+      do {
+        try await machine.resume()
+        try await agent.handshake(handshake(record, generation: newGeneration, fork: true), timeoutMs: ms(options.handshakeTimeout))
+        setState(.running) { $0.info.generation = newGeneration }
+      } catch {
+        // SPEC §4.5: the parent did not come back on the live path. It is the same state as S, so restore it
+        // from S with its own disk. If even that fails the parent is stopped and marked lost; the children
+        // can still be restored from S, and S is deleted at the end.
+        let reason = "\(error)"
+        await discardMachine()
+        do {
+          try await restoreParentFromState(stateFile, record: record, kernel: kernel, generation: newGeneration)
+        } catch {
+          store.release(id.rawValue)
+          setState(.stopped, reason: "live fork: the parent could not be restored (\(reason))") { $0.info.lost = true }
+        }
+      }
+
+      // 4 & 5. Restore each child from S, retry once, then hold its working set with the balloon. A child
+      //        that fails both attempts is cleaned up on its own; the others are unaffected (SPEC §4.5).
+      var children: [VM] = []
+      for childRecord in childRecords {
+        let child = adoptChild(childRecord)
+        do {
+          try await child.restoreFromFork(from: stateFile, kernel: kernel, identifier: identifier, generation: newGeneration)
+          children.append(child)
+        } catch {
+          if (try? await child.restoreFromFork(from: stateFile, kernel: kernel, identifier: identifier, generation: newGeneration)) != nil {
+            children.append(child)
+          } else {
+            // Releases this child's disk clone, record and reservation; the others keep theirs.
+            try? await child.destroy()
+          }
+        }
+      }
+
+      // 6. Delete S once every child has restored or failed (SPEC §4.3 step 6).
+      try? FileManager.default.removeItem(at: stateFile)
+      return children
+    }
+  }
+
+  /// Adopts a freshly created child record as a live `VM`, registering it so the pool can hand it out by id.
+  private func adoptChild(_ record: VMRecord) -> VM {
+    context.vms.withLock { table in
+      if let existing = table[record.info.id] { return existing }
+      let vm = VM(record: record, context: context)
+      table[record.info.id] = vm
+      return vm
+    }
+  }
+
+  /// The child side of a live fork (SPEC §4.3 step 4–5, §4.4): a fresh machine with the parent's identifier,
+  /// restored from the shared state `S`, resumed, then the `fork: true` handshake (reseed randomness, fix
+  /// identity, run the restore hooks that restart workload processes), and finally the balloon held at the
+  /// floor to keep the restored guest's footprint down (step 5). The child is already admitted by the
+  /// orchestrator, so this does not reserve; on failure it discards the machine and returns the child to
+  /// `.stopped` (the orchestrator then destroys it, releasing its reservation). [I: the real
+  /// save/restore/`clonefile` path needs a VM and cannot run on this Mac.]
+  private func restoreFromFork(from stateFile: URL, kernel: KernelBundle, identifier: Data, generation: UInt64) async throws {
+    try await exclusive {
+      let record = try record()
+      guard state == .stopped else { throw MoonpoolError(.internal, "a live-fork child must be stopped, is \(state.rawValue)") }
+      setState(.waking)
+      do {
+        let machine = try await context.machineFactory(machineConfig(record, kernel: kernel, identifier: identifier))
+        self.machine = machine
+        try store.writePrivate(machine.machineIdentifier, to: store.machineIdentifierFile(id.rawValue))
+        try await machine.restoreState(from: stateFile)
+        try await machine.resume()
+        balloonTarget = record.info.memory.max.bytes
+        let agent = makeAgent(record, kernel: kernel, machine: machine)
+        _ = try await waitForAgent(agent, timeout: options.handshakeTimeout)
+        try await agent.handshake(handshake(record, generation: generation, fork: true), timeoutMs: ms(options.handshakeTimeout))
+        self.agent = agent
+        setState(.running) { $0.info.generation = generation; $0.info.lost = false }
+        // Step 5: hold the working set by keeping the balloon inflated (on 26.6.2 it must stay inflated, as
+        // the guest can reclaim memory on OOM; SPEC §4.3). Reuses the reclaim primitive; it clamps to the floor.
+        await squeezeBalloon(to: record.info.memory.floor.bytes)
+      } catch {
+        await discardMachine()
+        setState(.stopped, reason: "live fork restore failed")
+        throw error
+      }
+    }
+  }
+
+  /// Restores the parent from the fork's state file with its own disk, when the live resume did not come back
+  /// (SPEC §4.5). The parent keeps its reservation (it was running); this only rebuilds its machine.
+  private func restoreParentFromState(_ stateFile: URL, record: VMRecord, kernel: KernelBundle, generation: UInt64) async throws {
+    guard let identifier = try? Data(contentsOf: store.machineIdentifierFile(id.rawValue)) else {
+      throw MoonpoolError(.internal, "the parent's saved machine identifier is missing")
+    }
+    let machine = try await context.machineFactory(machineConfig(record, kernel: kernel, identifier: identifier))
+    self.machine = machine
+    try await machine.restoreState(from: stateFile)
+    try await machine.resume()
+    balloonTarget = record.info.memory.max.bytes
+    let agent = makeAgent(record, kernel: kernel, machine: machine)
+    _ = try await waitForAgent(agent, timeout: options.handshakeTimeout)
+    try await agent.handshake(handshake(record, generation: generation, fork: true), timeoutMs: ms(options.handshakeTimeout))
+    self.agent = agent
+    setState(.running) { $0.info.generation = generation }
   }
 }
 

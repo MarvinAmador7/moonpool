@@ -72,8 +72,30 @@ final class Fixture: Sendable {
     let client = try await fixture.client()
     #expect(client.hello.helper.hasPrefix("moonpoold/") && client.hello.protocol == 1)
     #expect(client.hello.capabilities.contains("saveRestore") && !client.hello.capabilities.contains("tlsTerminate"))
+    // Both the default disk fork and the experimental live fork are advertised (SPEC §3.2, §4.3).
+    #expect(client.hello.capabilities.contains("diskFork") && client.hello.capabilities.contains("fork"))
     await fixture.stop()
     #expect(!FileManager.default.fileExists(atPath: fixture.server.socketPath))
+  }
+
+  @Test func `a live fork over the socket returns running children, each with its own id`() async throws {
+    let fixture = try await Fixture()
+    let client = try await fixture.client()
+    let id = try await fixture.bootedVM(client)
+    try await blocking {
+      let forked = try client.call("vm.fork", ["vm": .string(id), "count": 2, "live": true])
+      let vms = try #require(forked["vms"]?.arrayValue)
+      #expect(vms.count == 2)
+      let childIds = vms.compactMap { $0["id"]?.stringValue }
+      #expect(Set(childIds).count == 2 && !childIds.contains(id))
+      for child in vms {
+        #expect(child["state"] == "running")
+        #expect(child["labels"]?["moonpool.fork"] == "live" && child["labels"]?["moonpool.forkOf"] == .string(id))
+      }
+      // Parent and both children are now running.
+      #expect(try client.call("vm.list")["vms"]?.arrayValue?.count == 3)
+    }
+    await fixture.stop()
   }
 
   @Test func `a connection that does not start with a good hello is refused`() async throws {
@@ -421,7 +443,6 @@ final class Fixture: Sendable {
     await expectCode(.invalid) { try client.call("vm.create", ["name": "../x", "template": "base"]) }
     await expectCode(.notFound) { try client.call("vm.create", ["name": "x", "template": "missing"]) }
     await expectCode(.invalid) { try client.call("vm.wake", ["vm": .string(id), "idemKey": ""]) }
-    await expectCode(.unsupported) { try client.call("vm.fork", ["vm": .string(id), "live": true]) }
     await expectCode(.unsupported) { try client.call("vm.setEgress", ["vm": .string(id), "rules": [["host": "example.com"]]]) }
     await expectCode(.unsupported) { try client.call("template.create", ["name": "oci", "from": ["ociRef": "alpine"]]) }
     await expectCode(.unsupported) { try client.call("no.such.method") }

@@ -237,8 +237,82 @@ import Testing
       #expect(info.state == .stopped && info.labels["moonpool.forkOf"] == vm.id.rawValue && info.name.hasPrefix("alpha-f"))
     }
     #expect(try await forks[0].boot().info.state == .running)
-    await expectError(.unsupported) { _ = try await sandbox.pool.fork(vm.id, count: 1, live: true) }
     await expectError(.invalid) { _ = try await sandbox.pool.fork(vm.id, count: 0) }
+  }
+
+  @Test func `a live fork carries processes into children, each reserved with its own disk`() async throws {
+    let sandbox = try await Sandbox()
+    let vm = try await sandbox.makeVM("alpha")
+    try await vm.boot()
+    #expect(sandbox.pool.runningCount == 1)
+
+    let children = try await sandbox.pool.fork(vm.id, count: 2, live: true)
+    #expect(children.count == 2)
+
+    // The parent comes back running; it is a clone of the saved state, so its generation bumped (SPEC §4.3).
+    let parent = try await vm.info
+    #expect(parent.state == .running && parent.generation == 1)
+
+    for (index, child) in children.enumerated() {
+      let info = try await child.info
+      #expect(info.state == .running && info.generation == 1)
+      #expect(info.name == "alpha-f\(index)")
+      #expect(info.labels["moonpool.forkOf"] == vm.id.rawValue && info.labels["moonpool.fork"] == "live")
+      #expect(info.memory == parent.memory && info.cpus == parent.cpus && info.template == parent.template)
+      // Each child has its own disk clone and starts with no egress (SPEC §3.2).
+      #expect(FileManager.default.fileExists(atPath: sandbox.home.appendingPathComponent("vms/\(child.id)/disk.img").path))
+    }
+    // The parent and both children are reserved and running.
+    #expect(sandbox.pool.runningCount == 3)
+    #expect(await sandbox.pool.list().count == 3)
+    // The children are reachable by their own ids afterwards.
+    for child in children { #expect(try sandbox.pool.vm(child.id).id == child.id) }
+
+    // Parent and both children handshook with fork: true (reseed + restore hooks), each a fresh identity.
+    let forkHandshakes = sandbox.agent.state.withLock { $0.handshakes.filter(\.fork) }
+    #expect(forkHandshakes.count == 3 && Set(forkHandshakes.map(\.identity.machineId)).count == 3)
+    #expect(forkHandshakes.allSatisfy { $0.generation == 1 })
+    // Step 5 squeezed each child's balloon to hold its working set.
+    #expect(sandbox.hypervisor.calls.contains("balloon"))
+    // The temporary state file is gone once every child restored (SPEC §4.3, step 6).
+    #expect(!FileManager.default.fileExists(atPath: sandbox.home.appendingPathComponent("vms/\(vm.id)/fork.vzstate").path))
+  }
+
+  @Test func `a live fork whose save fails leaves the parent running and reserves nothing`() async throws {
+    let sandbox = try await Sandbox()
+    let vm = try await sandbox.makeVM("alpha")
+    try await vm.boot()
+    sandbox.hypervisor.behavior.withLock { $0.failSave = true }
+
+    await expectError(.internal) { _ = try await sandbox.pool.fork(vm.id, count: 2, live: true) }
+
+    // The parent was resumed and thawed; no child VM was created or reserved (SPEC §4.5).
+    #expect(try await vm.info.state == .running)
+    #expect(sandbox.pool.runningCount == 1)
+    #expect(await sandbox.pool.list().count == 1)
+    #expect(!sandbox.agent.state.withLock { $0.frozen })
+    #expect(sandbox.hypervisor.calls.suffix(3) == ["pause", "save", "resume"])
+    #expect(!FileManager.default.fileExists(atPath: sandbox.home.appendingPathComponent("vms/\(vm.id)/fork.vzstate").path))
+  }
+
+  @Test func `a live fork child that cannot restore is cleaned up alone and the state file is deleted`() async throws {
+    let sandbox = try await Sandbox()
+    let vm = try await sandbox.makeVM("alpha")
+    try await vm.boot()
+    // Fail the first child's two restore attempts; the second child's restore then succeeds (SPEC §4.5).
+    sandbox.hypervisor.behavior.withLock { $0.failRestoreFirst = 2 }
+
+    let children = try await sandbox.pool.fork(vm.id, count: 2, live: true)
+    #expect(children.count == 1)
+    let survivor = try #require(children.first)
+    #expect(try await survivor.info.state == .running)
+
+    // Only the parent and the survivor remain; the failed child's record, disk and reservation are gone.
+    #expect(await Set(sandbox.pool.list().map(\.id)) == [vm.id.rawValue, survivor.id.rawValue])
+    #expect(sandbox.pool.runningCount == 2)
+    #expect(try await vm.info.state == .running)
+    // The temporary state file is deleted once every child has restored or failed.
+    #expect(!FileManager.default.fileExists(atPath: sandbox.home.appendingPathComponent("vms/\(vm.id)/fork.vzstate").path))
   }
 
   @Test func `copy out writes a new private file and never follows or overwrites`() async throws {

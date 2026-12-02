@@ -9,6 +9,9 @@ public final class FakeHypervisor: Sendable {
     public var failStart = false
     public var failSave = false
     public var failRestore = false
+    /// Fail the next `failRestoreFirst` restore calls, then succeed. Lets a test fail one live-fork child's
+    /// restore (both of its attempts) while the others come up.
+    public var failRestoreFirst = 0
     /// stop() never returns, like a hypervisor whose guest resets in a loop.
     public var hangStop = false
   }
@@ -71,7 +74,15 @@ final class FakeMachine: MachineBackend {
   }
   func restoreState(from url: URL) async throws {
     note("restore")
-    if hypervisor.behavior.withLock({ $0.failRestore }) { throw WireError(.internal, "fake: state rejected") }
+    let fail = hypervisor.behavior.withLock { behavior -> Bool in
+      if behavior.failRestore { return true }
+      if behavior.failRestoreFirst > 0 {
+        behavior.failRestoreFirst -= 1
+        return true
+      }
+      return false
+    }
+    if fail { throw WireError(.internal, "fake: state rejected") }
     guard FileManager.default.fileExists(atPath: url.path) else { throw WireError(.internal, "fake: no state file") }
   }
   func stop() async throws {

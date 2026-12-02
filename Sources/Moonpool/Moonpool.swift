@@ -160,15 +160,14 @@ public actor Moonpool {
     return result
   }
 
-  /// Disk-only forks (SPEC §4.3): the source is frozen and paused, its disk is cloned `count` times, and it
-  /// resumes. The forks are new, stopped VMs; boot each one cold.
+  /// Forks a VM `count` times (SPEC §4.3). A disk-only fork (`live: false`, the default) freezes and pauses
+  /// the source, clones its disk `count` times and resumes; the forks are new, stopped VMs, booted cold. A
+  /// live fork (`live: true`, experimental) carries the source's running processes over to each clone; see
+  /// `VM.liveFork(count:)` for its protocol, admission and the quiescent-point requirement.
   public func fork(_ id: VMID, count: Int, live: Bool = false) async throws -> [VM] {
-    guard !live else {
-      throw MoonpoolError(
-        .unsupported, "live forks are not supported yet", hint: "use a disk fork (live: false), or a workspace branch inside one VM")
-    }
     guard (1...16).contains(count) else { throw MoonpoolError(.invalid, "count must be between 1 and 16, got \(count)") }
     let source = try vm(id)
+    if live { return try await source.liveFork(count: count) }
     let parent = try await source.info
     let store = context.store
     let kernel = try store.kernel(parent.kernel)

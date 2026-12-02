@@ -100,6 +100,8 @@ final class Store: Sendable {
         ledger.vms[id] = nil
         continue
       }
+      // A live fork's temporary state file is never meant to survive the helper that wrote it.
+      try? manager.removeItem(at: self.home.appendingPathComponent("vms/\(id)/fork.vzstate"))
       switch record.info.state {
       case .running, .paused, .booting, .waking, .parking:
         record.info.state = .stopped
@@ -140,6 +142,10 @@ final class Store: Sendable {
   func vmDirectory(_ id: String) -> URL { home.appendingPathComponent("vms/\(id)", isDirectory: true) }
   func disk(_ id: String) -> URL { vmDirectory(id).appendingPathComponent("disk.img") }
   func stateFile(_ id: String) -> URL { vmDirectory(id).appendingPathComponent("state.vzstate") }
+  /// The temporary saved state a live fork pairs with freshly cloned disks (SPEC §4.3). It never outlives
+  /// the fork: the orchestrator deletes it when every child has restored or failed, and a restart deletes
+  /// any stray one.
+  func forkStateFile(_ id: String) -> URL { vmDirectory(id).appendingPathComponent("fork.vzstate") }
   /// Virtualization.framework's machine identifier. A restore needs the one the state was saved with.
   func machineIdentifierFile(_ id: String) -> URL { vmDirectory(id).appendingPathComponent("machine-id") }
   func consoleLog(_ id: String) -> URL { vmDirectory(id).appendingPathComponent("console.log") }
@@ -360,6 +366,34 @@ final class Store: Sendable {
     return (record, true, cloneMs)
   }
 
+  /// Creates the ledger record and disk clone for one live-fork child, under a caller-chosen id (the one it
+  /// was admitted with, so a reservation and a record share an id). The disk is cloned from `sourceDisk`
+  /// inside the parent's pause, so it is paired with the state the fork saved (SPEC §4.1, §4.3). The child
+  /// starts stopped; the restore brings it up. It gets no egress and no idemKey (SPEC §3.2: a fork starts
+  /// with no policy).
+  func createForkChild(
+    id: String, name: String, cloneOf sourceDisk: URL, parent: VMInfo, generation: UInt64,
+    labels: [String: String], kernel: KernelBundle
+  ) throws -> VMRecord {
+    try Self.validateName(name, what: "VM")
+    let directory = vmDirectory(id)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    do {
+      try cloneDisk(from: sourceDisk, to: disk(id))
+    } catch {
+      try? FileManager.default.removeItem(at: directory)
+      throw error
+    }
+    let info = VMInfo(
+      id: id, name: name, state: .stopped, template: parent.template, kernel: kernel.version, cpus: parent.cpus,
+      memory: parent.memory, labels: labels, createdAt: Date(), generation: generation)
+    let record = VMRecord(info: info, guestMachineId: Self.newGuestMachineId(), idemKey: nil, egress: nil)
+    state.withLock { $0.ledger.vms[id] = record }
+    try persist()
+    writeMeta(record)
+    return record
+  }
+
   static func newGuestMachineId() -> String {
     var generator = SystemRandomNumberGenerator()
     return (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255, using: &generator)) }.joined()
@@ -457,6 +491,40 @@ final class Store: Sendable {
           hint: "park or destroy a running VM")
       }
       state.reserved[id] = (memory.max.bytes, cpus)
+    }
+  }
+
+  /// Admits `count` live-fork children, all or nothing, and returns the ids it reserved. Each child needs
+  /// the parent's configured RAM resident at restore (SPEC §4.3), so N children need N × that much free of
+  /// the budget. On refusal nothing is reserved and the parent is never touched; the orchestrator calls this
+  /// before it pauses the parent. The ids are fresh, so a later `createForkChild` and the reservation agree.
+  func reserveForkChildren(count: Int, memory: Memory, cpus: Int) throws -> [String] {
+    let budget = budgetBytes
+    let cpuCap = 2 * ProcessInfo.processInfo.activeProcessorCount
+    return try state.withLock { state in
+      let usedMemory = state.reserved.values.reduce(0) { $0 + $1.memory }
+      let usedCPUs = state.reserved.values.reduce(0) { $0 + $1.cpus }
+      let needMemory = memory.max.bytes &* UInt64(count)
+      let needCPUs = cpus * count
+      guard usedMemory + needMemory <= budget else {
+        throw MoonpoolError(
+          .noCapacity,
+          "a live fork of \(count) needs \((needMemory) >> 20) MiB and \((budget - min(budget, usedMemory)) >> 20) MiB of the \(budget >> 20) MiB budget is free",
+          hint: "a live fork makes every child's memory resident at once; park or destroy a running VM, or fork fewer")
+      }
+      guard usedCPUs + needCPUs <= cpuCap else {
+        throw MoonpoolError(
+          .noCapacity, "a live fork of \(count) needs \(needCPUs) vCPUs and \(cpuCap - usedCPUs) of \(cpuCap) are free",
+          hint: "park or destroy a running VM, or fork fewer")
+      }
+      var ids: [String] = []
+      for _ in 0..<count {
+        var id = VMID.make().rawValue
+        while state.ledger.vms[id] != nil || state.reserved[id] != nil { id = VMID.make().rawValue }
+        state.reserved[id] = (memory.max.bytes, cpus)
+        ids.append(id)
+      }
+      return ids
     }
   }
 

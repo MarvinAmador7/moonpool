@@ -23,7 +23,7 @@ let usage = """
     vm boot|park|wake|pause|resume|destroy|stats|ping VM
     vm exec VM [--cwd DIR] [--env K=V]... [--user U] [--timeout MS] [--cap BYTES] [--stdin]
                [--ws WS] [--branch B] [--mem-limit MIB] [--max-pids N] [--keep-output] [--json] -- ARGV...
-    vm fork VM [--count N]
+    vm fork VM [--count N] [--live]         --live carries running processes (experimental); else disk only
     vm checkpoint VM NAME | vm rollback VM NAME | vm ttl VM SECONDS
     vm copy-in VM LOCAL GUEST [--mode OCTAL] | vm copy-out VM GUEST LOCAL
     vm egress VM                            the VM's egress policy, its counters and its budget's use
@@ -224,7 +224,7 @@ func runExec(_ arguments: Arguments) throws -> Never {
 
 func vmCommand(_ words: [String]) throws {
   guard let verb = words.first else { fail(usage, code: 2) }
-  let arguments = Arguments(Array(words.dropFirst()), flags: ["boot", "stdin", "json", "keep-output", "clear"])
+  let arguments = Arguments(Array(words.dropFirst()), flags: ["boot", "stdin", "json", "keep-output", "clear", "live"])
   switch verb {
   case "create":
     guard let template = arguments.one("template") else { fail("mp: vm create needs --template", code: 2) }
@@ -252,7 +252,10 @@ func vmCommand(_ words: [String]) throws {
   case "exec":
     try runExec(arguments)
   case "fork":
-    show(try client.call("vm.fork", ["vm": .string(try resolve(arguments.at(0, "VM"))), "count": .int(arguments.int("count") ?? 1)]))
+    show(try client.call("vm.fork", [
+      "vm": .string(try resolve(arguments.at(0, "VM"))), "count": .int(arguments.int("count") ?? 1),
+      "live": .bool(arguments.flags.contains("live")),
+    ]))
   case "checkpoint", "rollback":
     show(try client.call("vm.\(verb)", ["vm": .string(try resolve(arguments.at(0, "VM"))), "name": .string(arguments.at(1, "NAME"))]))
   case "ttl":
