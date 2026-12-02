@@ -305,10 +305,10 @@ struct Connection: Sendable {
     case "vm.setEgress":
       // {vm, rules: [EgressRule], budget?: {requests, bytesOut, bytesIn}}. No rules: nothing leaves the guest.
       let target = try vm(params, method)
-      if let rules = params["rules"]?.arrayValue, rules.contains(where: { $0["name"] == nil && ($0["host"] != nil || $0["mode"] != nil) }) {
+      if let rules = params["rules"]?.arrayValue, rules.contains(where: { $0["name"] == nil && $0["mode"]?.stringValue != "tunnel" && ($0["host"] != nil || $0["mode"] != nil) }) {
         throw WireError(
-          .unsupported, "rules of the form {host, mode} (tunnel, TLS termination) are not supported by this helper",
-          hint: #"this build has base-URL capabilities: {"name": "anthropic", "upstream": "https://api.anthropic.com", "methods": ["POST"], "paths": ["/v1/messages"], "inject": {"secret": "ANTHROPIC_API_KEY", "header": "x-api-key"}}"#)
+          .unsupported, "rules of the form {host, mode} other than a tunnel (TLS termination, mode 2) are not supported by this helper",
+          hint: #"this build has base-URL capabilities ({"name": "anthropic", "upstream": "https://api.anthropic.com", "inject": {"secret": "ANTHROPIC_API_KEY", "header": "x-api-key"}}) and tunnel rules ({"host": "registry.npmjs.org", "mode": "tunnel"})"#)
       }
       let policy = try decode(params, EgressPolicy.self, method)
       let warnings = try await target.setEgress(policy)
