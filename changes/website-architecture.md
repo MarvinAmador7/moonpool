@@ -2,4 +2,4 @@ Kind: feature
 
 # CHANGELOG
 
-- The Moonpool homepage shows how guests reach a model API through the macOS broker and reports measured boot, wake, and rollback times.
+- The Moonpool homepage traces a model API request through the macOS broker with an ASCII diagram and reports measured boot, wake, and rollback times.
