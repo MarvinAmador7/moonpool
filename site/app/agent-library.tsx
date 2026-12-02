@@ -8,9 +8,9 @@ export function AgentLibrary() {
           A VM your agent <span>can drive.</span>
         </h2>
         <p>
-          Moonpool is a VM library for agent runtimes on the Mac. Call it from
-          Swift or over a Unix socket. Each agent gets its own Linux machine for
-          editing code and running tests.
+          Give your coding agent its own Linux VM for editing code and running
+          tests. On the Mac, its runtime can manage the VM with the Moonpool
+          Swift library or run <code>mp</code> commands from a shell.
         </p>
       </header>
       <figure className={styles.example}>
