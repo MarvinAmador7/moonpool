@@ -24,6 +24,10 @@ public final class FakeAgent: @unchecked Sendable {
     case futureProtocol
     /// Never answer.
     case silent
+    /// Answer the boot (hello, handshake, `ws.open`) but take `ws.apply` and never answer it. A
+    /// deterministic stand-in for "the guest stopped answering during the apply", with no task racing to
+    /// flip the agent to `.silent` after the handshake.
+    case silentOnApply
     /// Ignore `timeoutMs` and the kill that should follow.
     case ignoreTimeout
     /// Take `exec.start` and never answer it. Everything else works.
@@ -190,6 +194,7 @@ public final class FakeAgent: @unchecked Sendable {
     case "ws.open":
       reply(channel, id, ["ws": "ws-1", "base": .string(state.withLock { $0.base }), "path": params["path"] ?? .null])
     case "ws.apply":
+      if fault == .silentOnApply { Thread.sleep(forTimeInterval: 10); return }
       apply(channel, id, params, fault)
     case "ws.begin":
       reply(channel, id, ["tx": params["name"] ?? "tx", "ms": 1.5])

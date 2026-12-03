@@ -2,6 +2,23 @@ import Foundation
 import Moonpool
 import MoonpoolWire
 
+/// Writes a small file, retrying a transient failure. Swift Testing runs these suites in parallel, and on
+/// macOS a concurrent Foundation write can intermittently fail with `EBADF` (NSFileWriteUnknown); a fresh
+/// atomic write on retry clears it. Test-only: the shipped code writes through its own guarded paths.
+func writeFileRetrying(_ data: Data, to url: URL, tries: Int = 8) throws {
+  var last: Error?
+  for attempt in 0..<tries {
+    do {
+      try data.write(to: url, options: .atomic)
+      return
+    } catch {
+      last = error
+      if attempt < tries - 1 { usleep(2000) }
+    }
+  }
+  throw last ?? CocoaError(.fileWriteUnknown)
+}
+
 /// A hypervisor that runs nothing. It records what was asked of it and fails where a test tells it to,
 /// so the lifecycle state machine and its fallbacks (SPEC §4.2) can be tested without the entitlement.
 public final class FakeHypervisor: Sendable {
@@ -70,7 +87,7 @@ final class FakeMachine: MachineBackend {
   func saveState(to url: URL) async throws {
     note("save")
     if hypervisor.behavior.withLock({ $0.failSave }) { throw WireError(.internal, "fake: the screen is locked") }
-    try Data("fake-state".utf8).write(to: url)
+    try writeFileRetrying(Data("fake-state".utf8), to: url)
   }
   func restoreState(from url: URL) async throws {
     note("restore")
@@ -109,8 +126,8 @@ public final class Sandbox: Sendable {
     home = Self.scratch().appendingPathComponent("mp-home-\(UUID().uuidString.prefix(8))")
     let kernel = home.appendingPathComponent("kernel/6.18.56")
     try FileManager.default.createDirectory(at: kernel, withIntermediateDirectories: true)
-    try Data("not a kernel".utf8).write(to: kernel.appendingPathComponent("Image"))
-    try Data("not an initramfs".utf8).write(to: kernel.appendingPathComponent("initramfs.cpio"))
+    try writeFileRetrying(Data("not a kernel".utf8), to: kernel.appendingPathComponent("Image"))
+    try writeFileRetrying(Data("not an initramfs".utf8), to: kernel.appendingPathComponent("initramfs.cpio"))
     let agent = try FakeAgent()
     self.agent = agent
     pool = try Moonpool(home: home, options: options, machineFactory: hypervisor.factory, transport: { _ in agent.transport })
@@ -132,11 +149,26 @@ public final class Sandbox: Sendable {
     return FileManager.default.temporaryDirectory
   }
 
+  /// A sparse file of `size`, written with raw POSIX calls and retried on a transient failure. (The earlier
+  /// FileManager + FileHandle form intermittently failed a concurrent write with EBADF under Swift Testing's
+  /// parallel suites.)
   public static func sparseFile(_ url: URL, size: Int) throws {
-    FileManager.default.createFile(atPath: url.path, contents: Data("moonpool test disk".utf8))
-    let handle = try FileHandle(forWritingTo: url)
-    try handle.truncate(atOffset: UInt64(size))
-    try handle.close()
+    var last = Int32(0)
+    for attempt in 0..<8 {
+      let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o644)
+      if fd >= 0 {
+        let marker = Array("moonpool test disk".utf8)
+        _ = marker.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        let sized = ftruncate(fd, off_t(size)) == 0
+        last = errno
+        close(fd)
+        if sized { return }
+      } else {
+        last = errno
+      }
+      if attempt < 7 { usleep(2000) }
+    }
+    throw NSError(domain: NSPOSIXErrorDomain, code: Int(last == 0 ? EIO : last))
   }
 
   public func makeVM(_ name: String = "vm", memoryMb: UInt64 = 512, idemKey: String? = nil) async throws -> VM {

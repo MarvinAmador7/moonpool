@@ -153,15 +153,11 @@ import Testing
   @Test func `an agent that stops answering during the apply is a timeout, not a pass`() async throws {
     let sandbox = try await Sandbox(options: Self.quick)
     let patch = try patchFile(sandbox)
-    // The boot's hello and handshake are answered; everything after is not.
-    let pool = sandbox.pool
-    let agent = sandbox.agent
-    let silencer = Task {
-      while !agent.state.withLock({ $0.calls.contains("handshake") }) { try await Task.sleep(for: .milliseconds(1)) }
-      agent.setFault(.silent)
-    }
-    let result = try await pool.verify(VerifyRequest(template: "base", patch: patch, checks: [["true"]], timeoutMs: 2000))
-    _ = await silencer.result
+    // The boot (hello, handshake, ws.open) is answered; ws.apply never is. The agent enforces this fault
+    // itself, so nothing races to flip it to silent after the handshake the way a task did (which, under
+    // load, let the apply through and made verify pass).
+    sandbox.agent.setFault(.silentOnApply)
+    let result = try await sandbox.pool.verify(VerifyRequest(template: "base", patch: patch, checks: [["true"]], timeoutMs: 2000))
     #expect(!result.passed && result.checks.isEmpty && result.error?.code == .timeout)
     await expectNothingLeft(sandbox)
   }
