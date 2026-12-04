@@ -4,7 +4,7 @@ Micro-VMs for coding agents on macOS: a VM built by agents, for agents, not for 
 
 Each agent works in its own Linux micro-VM on Apple's Virtualization.framework. The guest has no network card: everything leaves through one host proxy, the moon pool, which allows only listed hosts and adds credentials on the way out, so the agent never holds a secret. Inside the VM, the workspace is transactional: checkpoint, diff, rollback and branch in milliseconds.
 
-Status: **design.** Start with [SPEC.md](SPEC.md) (draft 3). No release yet.
+Status: **alpha** — `v0.1.0-alpha.1`, the first release. Start with [SPEC.md](SPEC.md) (draft 3). Early and unstable: the Swift API, the socket and guest protocols, the `mp` commands and the store layout may change or break between alphas.
 
 ## Layout
 - `SPEC.md`: the design spec. Claims are tagged [T] tested, [T mini] tested on the Mac mini, [V] documented, [3P] third party, [I] inferred, [U] unknown.

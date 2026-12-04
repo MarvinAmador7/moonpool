@@ -3,5 +3,5 @@
 /// `python3 -I scripts/release-notes.py --check` checks that, and it changes only in a release commit
 /// (AGENTS.md → Releases). `0.0.0` means no release yet.
 public enum MoonpoolVersion {
-  public static let current = "0.0.0"
+  public static let current = "0.1.0-alpha.1"
 }
