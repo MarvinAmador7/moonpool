@@ -1,7 +1,6 @@
-import { AgentLibrary } from "./agent-library";
-import { Architecture } from "./architecture";
 import { HeroScene } from "./hero-scene";
 import styles from "./hero.module.css";
+import { Machine } from "./machine";
 
 export default function Home() {
   return (
@@ -9,8 +8,7 @@ export default function Home() {
       <section className={styles.hero} aria-labelledby="title">
         <HeroScene intro={<HeroIntro />} features={<HeroFeatures />} />
       </section>
-      <AgentLibrary />
-      <Architecture />
+      <Machine />
     </main>
   );
 }
@@ -34,7 +32,7 @@ function HeroIntro() {
         >
           View on GitHub <span aria-hidden="true">↗</span>
         </a>
-        <a className={styles.examplesLink} href="#agent-examples">
+        <a className={styles.examplesLink} href="#machine">
           See Swift / CLI examples
         </a>
       </div>

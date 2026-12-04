@@ -1,0 +1,719 @@
+.section {
+  --lilac: #c5b8ef;
+  --cream: #f1efe6;
+  --key: #ffd98a;
+  scroll-margin-top: 20px;
+  padding-block: clamp(50px, 7vw, 108px);
+  background: #0c0c14;
+  color: var(--cream);
+}
+.wrap {
+  width: min(100% - 2 * var(--gutter), 1500px);
+  margin-inline: auto;
+}
+.title {
+  margin: 0;
+  font:
+    400 clamp(2.8rem, 5.6vw, 5.8rem) / 0.97 var(--font-geist-pixel),
+    var(--sans);
+  letter-spacing: -0.04em;
+}
+.title span {
+  color: var(--lilac);
+}
+.stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1.9fr) minmax(300px, 1fr);
+  align-items: start;
+  gap: clamp(20px, 3vw, 56px);
+  margin-top: clamp(8px, 1.5vw, 24px);
+}
+.art {
+  align-self: center;
+  margin: 0;
+  min-width: 0;
+}
+.art svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  font-family: var(--mono);
+}
+.visuallyHidden,
+.switcher input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* ---- The deck: six keys and a readout ---------------------------------- */
+
+.keys {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.keys button {
+  position: relative;
+  overflow: hidden;
+  min-height: 52px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 0;
+  background: #1c1b28;
+  color: #cbc5d7;
+  font: 500 0.8125rem / 1.2 var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    color 0.15s,
+    transform 0.1s;
+}
+.keys button:hover {
+  background: #2a283b;
+  color: var(--cream);
+}
+.keys button:active {
+  transform: translateY(2px);
+}
+.keys button[aria-pressed="true"] {
+  background: var(--lilac);
+  color: #14121c;
+  font-weight: 650;
+}
+.keys button:focus-visible {
+  outline: 2px solid var(--cream);
+  outline-offset: 2px;
+}
+.keys i {
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  background: #14121c;
+  transform-origin: left;
+  animation: fill linear both;
+}
+@keyframes fill {
+  from {
+    transform: scaleX(0);
+  }
+}
+.deck {
+  min-height: 38rem;
+}
+.readout {
+  display: grid;
+  align-content: start;
+  margin-top: 6px;
+  background: #15141f;
+}
+.readoutBody {
+  padding: clamp(18px, 1.8vw, 28px);
+  animation: arrive 0.35s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+.metric {
+  margin: 0 0 14px;
+  font:
+    400 clamp(2.6rem, 4.4vw, 4.4rem) / 0.9 var(--font-geist-pixel),
+    var(--mono);
+  letter-spacing: -0.045em;
+  white-space: nowrap;
+}
+.metric span {
+  color: var(--lilac);
+  font: 500 0.36em var(--mono);
+  letter-spacing: 0;
+}
+.text {
+  max-width: 38ch;
+  margin: 0;
+  font-size: clamp(1rem, 1.25vw, 1.125rem);
+  line-height: 1.45;
+}
+.note {
+  max-width: 38ch;
+  margin: 10px 0 0;
+  color: #b3b2bf;
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+.code {
+  position: relative;
+  padding: clamp(18px, 1.8vw, 28px);
+  background: #0c0c14;
+  box-shadow: inset 0 0 0 6px #15141f;
+}
+.code pre {
+  margin: 14px 0 0;
+  color: #d2c4f9;
+  font: 0.8125rem / 1.65 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.code code {
+  font: inherit;
+}
+.switcher {
+  position: relative;
+  display: inline-flex;
+  margin: 0;
+  padding: 3px;
+  border: 0;
+  background: #1c1b28;
+  font: 500 0.75rem / 1 var(--mono);
+}
+.switcher label span {
+  display: grid;
+  place-items: center;
+  min-width: 50px;
+  min-height: 34px;
+  color: #cbc5d7;
+  cursor: pointer;
+}
+.switcher input:checked + span {
+  background: #d2c4f9;
+  color: #211e2c;
+  font-weight: 650;
+}
+.switcher input:focus-visible + span {
+  outline: 2px solid var(--cream);
+  outline-offset: 2px;
+}
+
+/* ---- The drawing ------------------------------------------------------- */
+
+.art polygon {
+  stroke: #ffffff24;
+  stroke-width: 0.8;
+  stroke-linejoin: round;
+  transition: fill 0.5s;
+}
+.chassis .t {
+  fill: #15141d;
+}
+.chassis .l {
+  fill: #100f17;
+}
+.chassis .r {
+  fill: #0b0a10;
+}
+.plate .t {
+  fill: #2b2939;
+}
+.plate .l {
+  fill: #1e1c2a;
+}
+.plate .r {
+  fill: #15141e;
+}
+.wellFloor {
+  fill: #06060a;
+}
+.wellWallL {
+  fill: #100f18;
+}
+.wellWallR {
+  fill: #0b0a11;
+}
+.art .rim {
+  fill: none;
+  stroke: #c5b8ef66;
+  stroke-width: 1.2;
+}
+.island .t {
+  fill: #27314a;
+}
+.island .l {
+  fill: #1b2337;
+}
+.island .r {
+  fill: #131929;
+}
+.kernel .t {
+  fill: #46527a;
+}
+.kernel .l {
+  fill: #333d5c;
+}
+.kernel .r {
+  fill: #262e47;
+}
+.lidTone .t {
+  fill: #b7c3e6;
+}
+.lidTone .l {
+  fill: #7684ab;
+}
+.lidTone .r {
+  fill: #596689;
+}
+.stick .t {
+  fill: var(--lilac);
+}
+.stick .l {
+  fill: #6a5f96;
+}
+.stick .r {
+  fill: #4d4573;
+}
+.disk .t {
+  fill: #4c5a7d;
+}
+.disk .l {
+  fill: #36415c;
+}
+.disk .r {
+  fill: #283148;
+}
+.workTone .t {
+  fill: var(--cream);
+}
+.workTone .l {
+  fill: #b5b2a8;
+}
+.workTone .r {
+  fill: #8a887f;
+}
+.platter .t {
+  fill: #4a4566;
+}
+.platter .l {
+  fill: #34304a;
+}
+.platter .r {
+  fill: #262336;
+}
+.chip .t {
+  fill: #3a3650;
+}
+.chip .l {
+  fill: #292639;
+}
+.chip .r {
+  fill: #1d1b29;
+}
+.lit .t {
+  fill: var(--lilac);
+}
+.lit .l {
+  fill: #8d82b8;
+}
+.lit .r {
+  fill: #6a6093;
+}
+.vault .t {
+  fill: #4c4534;
+}
+.vault .l {
+  fill: #383222;
+}
+.vault .r {
+  fill: #29251a;
+}
+.smd .t {
+  fill: #6f6a88;
+}
+.smd .l {
+  fill: #4b4763;
+}
+.smd .r {
+  fill: #37344a;
+}
+.port .t {
+  fill: #59546f;
+}
+.port .l {
+  fill: #3d3952;
+}
+.port .r {
+  fill: #2d2a3d;
+}
+.art .outside polygon {
+  fill: #0c0c14;
+  stroke: #8f88a8;
+  stroke-dasharray: 3 3;
+}
+.trace,
+.cable,
+.edits,
+.keyGlyph,
+.pulse,
+.label path {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.trace {
+  stroke: #57526f;
+  stroke-width: 1.4;
+  transition: stroke 0.3s;
+}
+.guestTrace {
+  stroke: #5b6a94;
+}
+.cable {
+  stroke: #8f88a8;
+  stroke-width: 1.4;
+  stroke-dasharray: 3 4;
+}
+.art .ghost {
+  fill: none;
+  stroke: #5a6788;
+  stroke-dasharray: 2 3;
+}
+.via {
+  fill: #0c0c14;
+  stroke: #6b6687;
+  stroke-width: 1.2;
+}
+.can path {
+  fill: #1e1c2a;
+  stroke: #ffffff1c;
+  stroke-width: 0.8;
+}
+.can ellipse {
+  fill: #6f6a88;
+  stroke: #ffffff1c;
+  stroke-width: 0.8;
+}
+.screw {
+  fill: #121119;
+  stroke: #47435c;
+  stroke-width: 1.2;
+}
+.guestSilk {
+  fill: #7f8db5;
+  font-size: 7.5px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+}
+.silk {
+  fill: #7d7896;
+  font-size: 8.5px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+}
+.etch {
+  fill: #1b1a27;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+.prompt {
+  font-size: 13px;
+}
+.keyGlyph {
+  stroke: var(--key);
+  stroke-width: 2.4;
+}
+.edits {
+  stroke: #2a2836;
+  stroke-width: 1.6;
+}
+.led {
+  fill: var(--cream);
+  transition: fill 0.5s;
+}
+.part,
+.label {
+  cursor: pointer;
+}
+.part {
+  transition: filter 0.15s;
+}
+.part:hover {
+  filter: brightness(1.18);
+}
+
+/* Callouts */
+.label path {
+  stroke: #ffffff2e;
+  stroke-width: 1;
+  transition: stroke 0.3s;
+}
+.label circle {
+  fill: #8f88a8;
+  transition: fill 0.3s;
+}
+.label text {
+  fill: #a3a0b3;
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  transition: fill 0.3s;
+}
+.label.on path {
+  stroke: var(--lilac);
+}
+.label.on circle {
+  fill: var(--cream);
+}
+.label.on text {
+  fill: var(--cream);
+}
+
+/* ---- States ------------------------------------------------------------ */
+
+/* Parked: the guest goes dark and its memory is a block on the Mac's disk. */
+.stage[data-power="parked"] .lidTone .t {
+  fill: #3b4563;
+}
+.stage[data-power="parked"] .lidTone .l {
+  fill: #2b334b;
+}
+.stage[data-power="parked"] .lidTone .r {
+  fill: #20273b;
+}
+.stage[data-power="parked"] .stick .t {
+  fill: #2a3148;
+}
+.stage[data-power="parked"] .stick .l {
+  fill: #1c2233;
+}
+.stage[data-power="parked"] .stick .r {
+  fill: #151a28;
+}
+.stage[data-power="parked"] .stick polygon {
+  stroke: #5a6788;
+  stroke-dasharray: 2 2.5;
+}
+.stage[data-power="parked"] .led {
+  fill: #2b334b;
+}
+.state {
+  opacity: 0;
+}
+.stage[data-step="park"] .state {
+  opacity: 1;
+  animation: land 1s cubic-bezier(0.3, 0, 0.2, 1) both;
+}
+.stage[data-step="wake"] .state {
+  animation: leave 0.8s cubic-bezier(0.3, 0, 0.2, 1) both;
+}
+@keyframes land {
+  from {
+    opacity: 0.2;
+    transform: translate(var(--fx), var(--fy));
+  }
+}
+@keyframes leave {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    transform: translate(var(--fx), var(--fy));
+  }
+}
+
+/* Boot and wake: the disk arrives, then the guest lights up part by part. */
+.stage[data-step="boot"] .stack {
+  animation: land 0.9s cubic-bezier(0.3, 0, 0.2, 1) both;
+}
+.stage[data-step="boot"] .kernelLid,
+.stage[data-step="wake"] .kernelLid {
+  animation: light 0.5s 0.8s both;
+}
+.stage[data-step="boot"] .memory > g,
+.stage[data-step="wake"] .memory > g {
+  animation: light 0.4s calc(1s + var(--i) * 0.12s) both;
+}
+.stage[data-step="boot"] .led,
+.stage[data-step="wake"] .led {
+  animation: light 0.3s 1.4s both;
+}
+@keyframes light {
+  from {
+    opacity: 0.12;
+  }
+}
+
+/* Run: the prompt blinks while the command is inside. */
+.stage[data-step="run"] .prompt {
+  animation: blink 4.8s steps(1) infinite;
+}
+@keyframes blink {
+  0%,
+  33%,
+  39%,
+  45%,
+  51% {
+    opacity: 1;
+  }
+  36%,
+  42%,
+  48% {
+    opacity: 0;
+  }
+}
+
+/* Roll back: the edited layer lifts away and the snapshot under it is the workspace again. */
+.stage[data-step="rollback"] .work {
+  animation: undo 5s cubic-bezier(0.3, 0, 0.2, 1) infinite;
+}
+.stage[data-step="rollback"] .snapshot .t {
+  animation: restored 5s infinite;
+}
+@keyframes undo {
+  0%,
+  38% {
+    opacity: 1;
+    transform: none;
+  }
+  52%,
+  84% {
+    opacity: 0;
+    transform: translateY(-34px);
+  }
+  85% {
+    opacity: 0;
+    transform: none;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+@keyframes restored {
+  0%,
+  45%,
+  80%,
+  100% {
+    fill: #4c5a7d;
+  }
+  54%,
+  66% {
+    fill: #c5b8ef;
+  }
+}
+
+/* Wires in use */
+.stage[data-step="run"] .hotRun,
+.stage[data-step="model"] .hotModel,
+.stage[data-step="run"] .guestTrace,
+.stage[data-step="model"] .guestTrace {
+  stroke: #8d82b8;
+}
+.stage[data-step="model"] .brokerLid {
+  animation: check 4.8s infinite;
+}
+.stage[data-step="model"] .keyGlyph {
+  animation: check 4.8s -0.2s infinite;
+}
+@keyframes check {
+  0%,
+  14%,
+  52%,
+  100% {
+    opacity: 1;
+  }
+  22%,
+  44% {
+    opacity: 0.45;
+  }
+}
+.flow {
+  display: none;
+}
+.stage[data-step="run"] .flowRun,
+.stage[data-step="model"] .flowModel {
+  display: inline;
+}
+.pulse {
+  stroke: var(--lilac);
+  stroke-width: 4;
+  stroke-dasharray: 8 592;
+  stroke-dashoffset: var(--o);
+  animation: travel 4.8s linear infinite;
+}
+.pulse.back {
+  animation-name: travelBack;
+}
+.pulse.reply {
+  stroke: var(--cream);
+}
+.pulse.key {
+  stroke: var(--key);
+}
+@keyframes travel {
+  to {
+    stroke-dashoffset: calc(var(--o) - 600px);
+  }
+}
+@keyframes travelBack {
+  to {
+    stroke-dashoffset: calc(var(--o) + 600px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .art *,
+  .readoutBody,
+  .keys i {
+    /* biome-ignore lint/complexity/noImportantStyles: one switch that turns off every animation above, whatever its selector */
+    animation: none !important;
+  }
+  .pulse {
+    display: none;
+  }
+}
+
+@media (max-width: 980px) {
+  .stage {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .readout {
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto;
+  }
+  .deck {
+    min-height: 0;
+  }
+  .readout {
+    align-content: stretch;
+    min-height: 16.5rem;
+  }
+}
+@media (max-width: 700px) {
+  .label text {
+    font-size: 22px;
+    letter-spacing: 0.03em;
+  }
+  .label:not(.on) {
+    display: none;
+  }
+  .keys button {
+    letter-spacing: 0.02em;
+  }
+  .code {
+    padding-inline: 14px;
+  }
+  .readout {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto;
+  }
+  .label .lead {
+    display: none;
+  }
+  .readout {
+    min-height: 0;
+  }
+  .deck {
+    min-height: 31rem;
+  }
+}
