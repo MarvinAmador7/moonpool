@@ -4,3 +4,6 @@
 .DS_Store
 __pycache__/
 research/
+
+# Vercel project linkage (local)
+.vercel
