@@ -1,12 +1,28 @@
-# ![Moonpool](assets/moonpool-banner.svg)
+![Moonpool](assets/moonpool-banner.svg)
 
-**Linux VMs your coding agent can control.**
+# Linux micro-VMs for coding agents
 
-Moonpool is an open-source Swift library for macOS that gives each coding agent its own Linux micro-VM on Apple’s Virtualization.framework.
+Moonpool is a Swift library and CLI for macOS. Give each agent a Linux VM, run its commands there, and roll back its edits without touching your checkout.
 
-The guest has no network card. Outbound requests pass through a host proxy, the *moon pool*, which allows only listed hosts and adds credentials on the way out. The agent never receives those credentials. Inside the VM, an agent can checkpoint, diff, roll back, or branch its workspace in milliseconds.
+Apple silicon · macOS 14+ · [v0.1.0-alpha.1 (first alpha)](https://github.com/MarvinAmador7/moonpool/releases/tag/v0.1.0-alpha.1) · [Design spec](SPEC.md)
 
-**First alpha** · [v0.1.0-alpha.1](https://github.com/MarvinAmador7/moonpool/releases/tag/v0.1.0-alpha.1). The Swift API, socket and guest protocols, `mp` commands, and store layout may change between alphas. [Read the design spec (draft 3).](SPEC.md)
+## Run a test suite in Linux
+
+This example uses a template named `project` with a Node project and its dependencies in `/work/repo`.
+
+```sh
+mp vm create --template project --name test-run --boot
+mp vm exec test-run --cwd /work/repo -- npm test
+mp vm destroy test-run
+```
+
+`mp vm exec` streams stdout and stderr to your terminal and returns the command’s exit code. To set up the alpha, build the guest kernel and a disk template. [Kernel setup](guest/kernel/README.md) · [Disk templates](scripts/README.md)
+
+## How isolation works
+
+- **Execution.** On the Mac, `moonpoold` boots each VM through Apple’s Virtualization.framework. A small Rust agent receives commands over vsock and executes them inside Linux.
+- **Workspace.** Btrfs snapshots let an agent checkpoint before an edit, inspect the diff, then keep the change or roll it back. Branches let it try two fixes from the same checkpoint.
+- **Network.** The guest has no network card. Its only route out is a proxy on the Mac. You choose which hosts it can reach and which requests get an API key. The proxy adds the key outside the VM.
 
 ## Layout
 - `SPEC.md`: the design spec. Claims are tagged [T] tested, [T mini] tested on the Mac mini, [V] documented, [3P] third party, [I] inferred, [U] unknown.
