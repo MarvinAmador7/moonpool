@@ -55,8 +55,9 @@ public final class HelperServer: Sendable {
       while true {
         let client = accept(fd, nil, nil)
         if client < 0 {
-          if errno == EINTR { continue }
-          return  // the listener was closed
+          // Keep accepting through transient errors; return only when the listener is closed.
+          if errno == EINTR || errno == ECONNABORTED || errno == EAGAIN { continue }
+          return
         }
         guard let self else {
           close(client)
