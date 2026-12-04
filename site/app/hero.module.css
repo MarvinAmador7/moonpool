@@ -51,12 +51,15 @@
   margin-top: 16px;
   color: #cbc9d2;
 }
+.examples {
+  margin: 4px 0 0;
+}
 .actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0 20px;
-  margin-top: 26px;
+  margin-top: 8px;
 }
 .examplesLink {
   display: inline-flex;
@@ -178,7 +181,7 @@
     margin-top: 12px;
   }
   .actions {
-    margin-top: 16px;
+    margin-top: 4px;
   }
   .art {
     position: relative;

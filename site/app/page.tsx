@@ -25,6 +25,11 @@ function HeroIntro() {
         boot the VM, run commands, and roll back edits through Swift or the{" "}
         <code>mp</code> CLI.
       </p>
+      <p className={styles.examples}>
+        <a className={styles.examplesLink} href="#machine">
+          See Swift / CLI examples
+        </a>
+      </p>
       <div className={styles.actions}>
         <a
           className={`${styles.github} ${styles.label}`}
@@ -32,8 +37,8 @@ function HeroIntro() {
         >
           View on GitHub <span aria-hidden="true">↗</span>
         </a>
-        <a className={styles.examplesLink} href="#machine">
-          See Swift / CLI examples
+        <a className={styles.examplesLink} href="https://x.com/marv_amador">
+          Follow on X
         </a>
       </div>
     </div>
