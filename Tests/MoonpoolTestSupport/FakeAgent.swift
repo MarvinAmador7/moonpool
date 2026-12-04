@@ -71,6 +71,10 @@ public final class FakeAgent: @unchecked Sendable {
   public let onShutdown = Locked<(@Sendable () -> Void)?>(nil)
   private let listener: Int32
   private let directory: URL
+  /// Tracks the accept thread and every serve thread, so teardown waits for them instead of leaving them
+  /// (and their descriptors) lingering into the next test — the churn that made connections flake on CI.
+  private let threads = DispatchGroup()
+  private let stopped = Locked(false)
 
   public init() throws {
     directory = FileManager.default.temporaryDirectory.appendingPathComponent("mp-agent-\(UUID().uuidString.prefix(8))")
@@ -78,31 +82,53 @@ public final class FakeAgent: @unchecked Sendable {
     path = directory.appendingPathComponent("agent.sock").path
     listener = try UnixSocket.listen(path: path)
     let listener = listener
-    let thread = Thread { [weak self] in
+    let threads = self.threads
+    let stopped = self.stopped
+    threads.enter()
+    let accepting = Thread { [weak self] in
+      defer { threads.leave() }
       while true {
         let fd = accept(listener, nil, nil)
         if fd < 0 {
-          if errno == EINTR { continue }
+          // Keep accepting through transient errors; stop only when the listener is closed (close()).
+          if errno == EINTR || errno == ECONNABORTED || errno == EAGAIN { continue }
           return
         }
-        guard let self else {
+        guard let self, !stopped.withLock({ $0 }) else {
           close(fd)
           return
         }
         self.state.withLock { $0.connections += 1 }
-        let connection = Thread { self.serve(FrameChannel(fd: fd, label: "fake-agent")) }
+        threads.enter()
+        let connection = Thread { [weak self] in
+          defer { threads.leave() }
+          let channel = FrameChannel(fd: fd, label: "fake-agent")
+          guard let self else {
+            channel.close()
+            return
+          }
+          self.serve(channel)
+        }
         connection.stackSize = 1 << 20
         connection.start()
       }
     }
-    thread.start()
+    accepting.start()
   }
 
-  deinit {
+  /// Stops the listener and waits briefly for the accept and serve threads to finish, so a test does not
+  /// leave them and their descriptors lingering into the next one. Idempotent; called from deinit.
+  public func stop() {
+    let already = stopped.withLock { flag -> Bool in defer { flag = true }; return flag }
+    guard !already else { return }
     shutdown(listener, SHUT_RDWR)
     close(listener)
+    // A `.silent` serve sleeps on purpose; don't block teardown on it — just don't accumulate across tests.
+    _ = threads.wait(timeout: .now() + .seconds(2))
     try? FileManager.default.removeItem(at: directory)
   }
+
+  deinit { stop() }
 
   package var transport: GuestTransport { .unixSocket(path: path) }
 
