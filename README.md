@@ -1,10 +1,12 @@
-# Moonpool
+# ![Moonpool](assets/moonpool-banner.svg)
 
-Micro-VMs for coding agents on macOS: a VM built by agents, for agents, not for humans.
+**Linux VMs your coding agent can control.**
 
-Each agent works in its own Linux micro-VM on Apple's Virtualization.framework. The guest has no network card: everything leaves through one host proxy, the moon pool, which allows only listed hosts and adds credentials on the way out, so the agent never holds a secret. Inside the VM, the workspace is transactional: checkpoint, diff, rollback and branch in milliseconds.
+Moonpool is an open-source Swift library for macOS that gives each coding agent its own Linux micro-VM on Apple’s Virtualization.framework.
 
-Status: **alpha** — `v0.1.0-alpha.1`, the first release. Start with [SPEC.md](SPEC.md) (draft 3). Early and unstable: the Swift API, the socket and guest protocols, the `mp` commands and the store layout may change or break between alphas.
+The guest has no network card. Outbound requests pass through a host proxy, the *moon pool*, which allows only listed hosts and adds credentials on the way out. The agent never receives those credentials. Inside the VM, an agent can checkpoint, diff, roll back, or branch its workspace in milliseconds.
+
+**First alpha** · [v0.1.0-alpha.1](https://github.com/MarvinAmador7/moonpool/releases/tag/v0.1.0-alpha.1). The Swift API, socket and guest protocols, `mp` commands, and store layout may change between alphas. [Read the design spec (draft 3).](SPEC.md)
 
 ## Layout
 - `SPEC.md`: the design spec. Claims are tagged [T] tested, [T mini] tested on the Mac mini, [V] documented, [3P] third party, [I] inferred, [U] unknown.
