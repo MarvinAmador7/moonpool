@@ -75,7 +75,11 @@ jobs:
         run: swift build
 
       - name: swift test (fakes only, no entitlement or VM)
-        run: swift test
+        # Serial: the integration suites (helper, verify, lifecycle) spin real sockets and fake VMs, and
+        # running all 13 suites in parallel saturates the runner's few cores (the suite ran ~25x slower
+        # than locally), stretching timing gaps until idle-exit and deadline tests race. One at a time is
+        # a touch slower but reliable.
+        run: swift test --no-parallel
 
       - name: Release build of moonpoold and mp, signed, reporting VERSION
         run: |
