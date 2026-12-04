@@ -131,11 +131,14 @@ import Testing
     let sandbox = try await Sandbox(options: Self.quick)
     sandbox.agent.setFault(.silentExec)
     let watch = Stopwatch()
+    // The budget must outlast boot + the (fake) apply so the timeout lands in the hanging check, not
+    // earlier — generous here because a saturated CI runner makes even the fakes slow (this suite has
+    // run 25x slower on GitHub's macOS runner than locally).
     let result = try await sandbox.pool.verify(
-      VerifyRequest(template: "base", patch: try patchFile(sandbox), checks: [["true"], ["true"]], timeoutMs: 600))
+      VerifyRequest(template: "base", patch: try patchFile(sandbox), checks: [["true"], ["true"]], timeoutMs: 3000))
     #expect(!result.passed && result.checks.isEmpty && result.applied?["entries"] == 1)
     #expect(result.error?.code == .timeout && result.error?.message.contains("check 1 of 2") == true)
-    #expect(watch.ms < 5000)
+    #expect(watch.ms < 20000)
     #expect(sandbox.hypervisor.calls.last == "stop")
     await expectNothingLeft(sandbox)
   }
