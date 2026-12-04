@@ -136,7 +136,7 @@ jobs:
 
       - name: Select the newest Xcode
         run: |
-          xcode=$(for x in /Applications/Xcode_*.app; do case "$x" in *[Bb]eta*) ;; *) echo "$x" ;; esac; done | sort -V | tail -n 1)
+          xcode=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -vi beta | sort -V | tail -n 1)
           sudo xcode-select -s "$xcode"
           echo "using $xcode"; swift --version
 
