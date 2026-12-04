@@ -25,6 +25,9 @@ public final class HelperServer: Sendable {
     var stopped = false
     var active = 0
     var lastActivity = Stopwatch()
+    /// Set once the first client connection is accepted. Before it, the idle timer waits a generous grace
+    /// so a slow first connect on a loaded host is never raced into an exit.
+    var everConnected = false
     var execs: [String: any ExecSession] = [:]
     var nextExec: UInt64 = 1
     var connections: [ObjectIdentifier: FrameChannel] = [:]
@@ -81,7 +84,14 @@ public final class HelperServer: Sendable {
           while !Task.isCancelled {
             try? await Task.sleep(for: min(idle / 4, .seconds(1)))
             guard let self else { return }
-            let quiet = self.state.withLock { $0.active == 0 && $0.lastActivity.ms >= Double(idle / .milliseconds(1)) }
+            let quiet = self.state.withLock { st -> Bool in
+              // Before the first client ever connects, wait at least 30 s regardless of a short idleExit, so
+              // `mp` starting the helper and connecting right after is never raced into an exit on a loaded
+              // host. After the first connection the configured idleExit applies. In production idleExit is
+              // 120 s, so this changes nothing there; it only matters for the tiny values tests use.
+              let threshold = st.everConnected ? idle : max(idle, .seconds(30))
+              return st.active == 0 && st.lastActivity.ms >= Double(threshold / .milliseconds(1))
+            }
             if quiet && self.pool.runningCount == 0 {
               // Run stop() on a fresh task so this idle task is not the one that stop() then awaits (which
               // would deadlock, as the idle task is in `background`). This task returns right away.
@@ -170,6 +180,7 @@ public final class HelperServer: Sendable {
   func began(_ channel: FrameChannel) -> Bool {
     state.withLock { state in
       guard !state.stopped else { return false }
+      state.everConnected = true
       state.connections[ObjectIdentifier(channel)] = channel
       return true
     }

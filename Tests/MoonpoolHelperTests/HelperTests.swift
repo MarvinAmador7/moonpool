@@ -574,15 +574,14 @@ final class Fixture: Sendable {
 
   @Test func `the helper exits when idle, and not while a VM runs`() async throws {
     var config = HelperConfig()
-    // Long enough that the helper does not idle-exit before the first client connects on a slow/saturated
-    // CI runner (a 300 ms window raced setup there and the socket was already gone at connect). The VM then
-    // holds the helper past this window, and the park lets it idle-exit.
-    config.idleExit = .milliseconds(1500)
+    config.idleExit = .milliseconds(300)
     let fixture = try await Fixture(config: config)
     defer { fixture.stopFromDefer() }
+    // The helper keeps a 30 s grace until the first client connects (Server.swift), so a slow connect on a
+    // loaded runner cannot race it into exiting before this line; after that the 300 ms idleExit applies.
     let client = try await fixture.client()
     let id = try await fixture.bootedVM(client)
-    try await Task.sleep(for: .milliseconds(1800))
+    try await Task.sleep(for: .milliseconds(900))
     #expect(try await blocking { try client.call("vm.list")["vms"]?.arrayValue?.count == 1 })
     try await blocking { try client.call("vm.park", ["vm": .string(id)]) }
     // A parked VM does not keep the helper alive.
